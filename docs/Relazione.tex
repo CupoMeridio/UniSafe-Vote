@@ -1,7 +1,7 @@
 % ============================================================
-%  Project Work – Algoritmi e Protocolli per la Sicurezza
+%  Project Work - Algoritmi e Protocolli per la Sicurezza
 %  A.A. 2025-2026 | Università degli Studi di Salerno
-%  Documento unificato: WP1 – WP4
+%  Documento unificato: WP1 - WP4
 % ============================================================
 \documentclass[12pt,a4paper]{article}
 
@@ -55,7 +55,7 @@
   colorlinks=true,
   linkcolor=unisablue,
   urlcolor=unisablue,
-  pdftitle={Project Work – Sistema di Votazione Elettronico Sicuro},
+  pdftitle={Project Work - Sistema di Votazione Elettronico Sicuro},
   pdfauthor={Università degli Studi di Salerno}
 }
 
@@ -67,7 +67,7 @@
 \begin{titlepage}
   \centering
   \vspace*{1cm}
-  % logo – se non disponibile il compilatore lo salta gracefully
+  % logo - se non disponibile il compilatore lo salta gracefully
   \includegraphics[width=0.7\textwidth]{imgs/logo_unisa.png}\par
   \vspace{0.8cm}
   \textcolor{unisagold}{\rule{0.6\textwidth}{1.2pt}}\par
@@ -75,7 +75,7 @@
   {\large Corso di\par}
   {\LARGE\bfseries\color{unisablue} Algoritmi e Protocolli per la Sicurezza\par}
   \vspace{0.4cm}
-  {\large A.A. 2025--2026\par}
+  {\large A.A. 2025-2026\par}
   \vspace{1.2cm}
   \textcolor{unisagold}{\rule{0.6\textwidth}{1.2pt}}\par
   \vspace{0.8cm}
@@ -112,13 +112,30 @@ Mattia Sanzari - IE22700199
 
 Il presente documento raccoglie i quattro elaborati sviluppati nell'ambito del progetto
 UniSafe, un sistema di votazione elettronico sicuro pensato per l'ambito universitario.
-Il lavoro è stato realizzato come progetto d'esame per il corso di \textit{Algoritmi e
+Il lavoro è nato come progetto d'esame per il corso di \textit{Algoritmi e
 Protocolli per la Sicurezza} presso l'Università degli Studi di Salerno.
+
+UniSafe è un \emph{proof of concept}: non è un sistema di voto reale, ma una dimostrazione
+del funzionamento dei protocolli crittografici scelti. Gira in locale, con SA e AE come
+processi separati, e l'attenzione è sulla correttezza e sulla verificabilità del protocollo,
+non sulla robustezza operativa di un'installazione di produzione. Dove il prototipo si
+discosta da un sistema reale (ad esempio le quote degli scrutatori salvate sullo stesso
+disco dei server) lo scostamento è dichiarato nel testo.
+
+Il documento è organizzato in quattro work package:
+\begin{itemize}
+  \item \textbf{WP1} definisce il modello: tipologie di elezione, attori, avversari e proprietà
+    di sicurezza da garantire;
+  \item \textbf{WP2} descrive il protocollo di voto nella sua formulazione di base;
+  \item \textbf{WP3} analizza la sicurezza del protocollo e presenta le modifiche migliorative
+    introdotte nel sistema implementato, con i compromessi che restano;
+  \item \textbf{WP4} descrive l'implementazione, la suite di test e le prestazioni misurate.
+\end{itemize}
 
 % ============================================================
 %  WP1
 % ============================================================
-\section{WP1 – Modello: Analisi di attori, funzionalità, minacce e contromisure di sicurezza}
+\section{WP1 - Modello: Analisi di attori, funzionalità, minacce e contromisure di sicurezza}
 
 Il presente work package costituisce la prima analisi delle caratteristiche di un sistema di
 voto elettronico sicuro per la conduzione di un'elezione in ambito universitario. Nel documento
@@ -151,16 +168,16 @@ separazione.
 Il referendum binario è un modello di votazione utilizzato per approvare o respingere una
 specifica proposta, delibera o modifica regolamentare. L'elettore può selezionare una sola
 opzione tra un insieme molto limitato di scelte, tipicamente \textit{Sì} o \textit{No}.
-In alcuni casi può essere prevista anche l’opzione di scheda bianca.
+In alcuni casi può essere prevista anche l'opzione di scheda bianca.
 
-\textbf{Vantaggi.} Il principale vantaggio è la semplicità. L’interfaccia di voto è immediata,
-il rischio di errore da parte dell’utente è ridotto e il conteggio finale è particolarmente efficiente.
+\textbf{Vantaggi.} Il principale vantaggio è la semplicità. L'interfaccia di voto è immediata,
+il rischio di errore da parte dell'utente è ridotto e il conteggio finale è particolarmente efficiente.
 Dal punto di vista crittografico, il dominio dei voti è molto piccolo, rendendo più semplice la
 validazione della scheda, lo scrutinio e la verifica pubblica del risultato.
 
 \textbf{Svantaggi.} Il modello è poco espressivo: non consente di scegliere tra più candidati o liste e
-non permette all’elettore di esprimere preferenze graduate o alternative intermedie. È quindi adatto solo
-a decisioni binarie, ma non all’elezione di organi rappresentativi complessi.
+non permette all'elettore di esprimere preferenze graduate o alternative intermedie. È quindi adatto solo
+a decisioni binarie, ma non all'elezione di organi rappresentativi complessi.
 
 \textbf{Implicazioni per il protocollo.} È il modello più semplice da implementare in un
 sistema di voto elettronico sicuro, poiché riduce la complessità della scheda cifrata e del
@@ -174,15 +191,15 @@ organizzazione. L'elettore esprime un'unica preferenza per una lista nel suo com
 poter selezionare o modificare l'ordine dei candidati al suo interno. L'ordine di elezione dei
 candidati è quindi stabilito in anticipo dal soggetto che presenta la lista.
 
-\textbf{Vantaggi.} Il modello mantiene una buona semplicità d’uso, poiché l’elettore
+\textbf{Vantaggi.} Il modello mantiene una buona semplicità d'uso, poiché l'elettore
 deve scegliere una sola opzione tra un insieme finito di liste. Anche lo scrutinio risulta
 relativamente efficiente, perché il sistema deve conteggiare un solo voto per elettore.
 Inoltre, rispetto al voto nominale, si riduce il rischio che combinazioni particolari di
 preferenze rendano riconoscibile la scheda.
 
-\textbf{Svantaggi.} L’elettore non può incidere direttamente sulla scelta dei singoli candidati
+\textbf{Svantaggi.} L'elettore non può incidere direttamente sulla scelta dei singoli candidati
 eletti, ma solo sulla lista nel suo complesso. Questo riduce la rappresentatività diretta e concentra
-maggiore potere decisionale sul gruppo che ha definito l’ordine dei candidati.
+maggiore potere decisionale sul gruppo che ha definito l'ordine dei candidati.
 
 \textbf{Implicazioni per il protocollo.} Dal punto di vista crittografico, il voto a lista chiusa rappresenta un
 compromesso: è più complesso del referendum binario, perché il numero di opzioni può essere maggiore, ma resta
@@ -190,9 +207,9 @@ più semplice del voto nominale, poiché ogni scheda contiene una sola scelta va
 
 \subsubsection{Elezione con Preferenza Nominale}
 
-Il voto a preferenza nominale consente all’elettore di indicare esplicitamente uno o più candidati specifici.
+Il voto a preferenza nominale consente all'elettore di indicare esplicitamente uno o più candidati specifici.
 A seconda del regolamento elettorale, la preferenza può essere espressa insieme a una lista oppure indipendentemente da essa.
-Possono inoltre essere presenti vincoli sul numero massimo di preferenze, sull’appartenenza dei candidati a una lista o su criteri come l’alternanza di genere.
+Possono inoltre essere presenti vincoli sul numero massimo di preferenze, sull'appartenenza dei candidati a una lista o su criteri come l'alternanza di genere.
 
 \textbf{Vantaggi.} Offre all'elettore un maggiore controllo sulla composizione dell'organo da
 eleggere e favorisce un legame più diretto tra elettori ed eletti.
@@ -419,7 +436,7 @@ correttamente incluso nel conteggio finale. A tal fine, l'elettore riceve una ri
 momento della registrazione della propria scheda.
 
 \textbf{Condizioni di garanzia:} la verifica individuale è possibile a patto che l'elettore
-conservi la ricevuta ricevuta dall'AE e che il registro pubblico sia accessibile.
+conservi la ricevuta rilasciata dall'AE e che il registro pubblico sia accessibile.
 
 \subsubsection{Verificabilità Universale}
 
@@ -548,11 +565,16 @@ mantenute anche durante l'evoluzione e l'uso operativo del sistema.
 % ============================================================
 %  WP2
 % ============================================================
-\section{WP2 – Soluzione: Protocollo di Voto Elettronico}
+\section{WP2 - Soluzione: Protocollo di Voto Elettronico}
 
 Dato il modello concettuale definito nel WP1, questo work package presenta il protocollo
 crittografico progettato per il sistema di votazione elettronica sicura. L'obiettivo è
 tradurre i requisiti di sicurezza in un flusso operativo concreto.
+
+\textbf{Convenzione.} Il work package descrive il protocollo di base. Le parti in cui il
+sistema implementato si discosta dal protocollo di base sono introdotte da \emph{``Nel sistema
+implementato''} e rimandano alla modifica migliorativa corrispondente in WP3: dove le due
+descrizioni differiscono, vale quella del sistema implementato.
 
 Il protocollo si articola in cinque fasi sequenziali gestite automaticamente dal sistema,
 riducendo al minimo l'intervento umano alla sola configurazione iniziale:
@@ -583,7 +605,7 @@ Nelle sezioni successive vengono dettagliati l'architettura dei messaggi, la str
 dati del registro e il flusso delle interazioni tra gli attori.
 
 % ----
-\subsection{Fase 1 – Inizializzazione}
+\subsection{Fase 1 - Inizializzazione}
 
 L'amministratore svolge un ruolo puramente configurativo. Vengono definiti e resi pubblici
 sul registro prima dell'apertura delle urne:
@@ -625,7 +647,7 @@ Tutte le chiavi pubbliche sono rese disponibili sul registro prima dell'apertura
 La loro autenticità è garantita tramite certificati X.509 distribuiti su canali TLS.
 
 % ----
-\subsection{Fase 2 – Autenticazione e Rilascio del Token}
+\subsection{Fase 2 - Autenticazione e Rilascio del Token}
 
 La fase consente di verificare che l'utente sia un elettore avente diritto e di rilasciargli
 una credenziale crittografica a uso singolo. Essa è gestita esclusivamente dal SA, che opera
@@ -666,7 +688,7 @@ all'elezione.
 \end{itemize}
 
 % ----
-\subsection{Fase 3 – Votazione}
+\subsection{Fase 3 - Votazione}
 
 \subsubsection{Preparazione della scheda}
 
@@ -704,7 +726,7 @@ La difficoltà è modulata dinamicamente:
   \item \textbf{Operatività standard:} difficoltà minima, calcolo $\approx 0{,}1\,\mathrm{s}$.
   \item \textbf{Sotto attacco (DoS):} la difficoltà viene incrementata automaticamente,
     innalzando il costo per la botnet senza penalizzare eccessivamente l'elettore onesto
-    (ritardo percepito $\approx 2$--$3\,\mathrm{s}$).
+    (ritardo percepito tra $2$ e $3\,\mathrm{s}$).
 \end{itemize}
 
 Nel sistema implementato la PoW è legata a una \emph{challenge} emessa dall'AE e la
@@ -752,7 +774,7 @@ radice e il numero di schede presenti in quell'istante (Sezione~\ref{sec:mod36})
 Una volta registrata, la scheda è definitiva e non può essere sostituita o annullata.
 
 % ----
-\subsection{Fase 4 – Scrutinio e Pubblicazione}
+\subsection{Fase 4 - Scrutinio e Pubblicazione}
 
 Alla chiusura delle urne, l'AE avvia automaticamente lo scrutinio operando sullo stato
 finale del registro, vincolato dalla radice del Merkle Tree pubblicata in fase di votazione.
@@ -785,7 +807,7 @@ decifratura sia corretta con la sola chiave pubblica, schede nulle comprese
 (Sezione~\ref{sec:mod35}).
 
 % ----
-\subsection{Fase 5 – Verifica Individuale e Universale}
+\subsection{Fase 5 - Verifica Individuale e Universale}
 
 \subsubsection{Verifica individuale}
 Tramite la ricevuta e le chiavi pubbliche dell'AE, ciascun elettore verifica che:
@@ -793,7 +815,7 @@ Tramite la ricevuta e le chiavi pubbliche dell'AE, ciascun elettore verifica che
   \item la firma RSA-PSS sulla ricevuta sia valida;
   \item la Merkle proof sia coerente con la radice finale pubblicata;
   \item la propria $\mathtt{Enc\_1}$ compaia nel registro pubblico abbinata al voto in chiaro
-    corretto, coerentemente con la ricevuta ricevuta dall'AE, e sia verificabile rieseguendo
+    corretto, coerentemente con la ricevuta rilasciata dall'AE, e sia verificabile rieseguendo
     la cifratura con il seed pubblicato.
 \end{enumerate}
 
@@ -808,7 +830,7 @@ Chiunque verifica che:
 Le verifiche implementate nel client e nell'Observer estendono questi controlli con la
 consistenza del registro rispetto alla radice del momento del voto, la verifica pubblica
 delle decifrature, la catena di hash tra i blocchi e la firma di ogni blocco
-(Sezioni~\ref{sec:mod35}--\ref{sec:mod37}).
+(Sezioni~\ref{sec:mod35}, \ref{sec:mod36} e \ref{sec:mod37}).
 
 % ----
 \subsection{Limiti Dichiarati del Sistema}
@@ -843,7 +865,7 @@ delle decifrature, la catena di hash tra i blocchi e la firma di ogni blocco
 % ============================================================
 %  WP3
 % ============================================================
-\section{WP3 – Analisi della Sicurezza}
+\section{WP3 - Analisi della Sicurezza}
 
 Il presente work package ha lo scopo di analizzare la sicurezza della soluzione crittografica definita in WP2 rispetto al modello concettuale introdotto in WP1. L'analisi si articola in tre parti complementari:
 \begin{itemize}
@@ -1025,8 +1047,14 @@ Questo avversario può modificare, ritardare o eliminare messaggi in transito, l
   \item \textbf{Modifica di una scheda in transito:} il canale TLS protegge l'integrità dei messaggi. Una modifica della scheda produrrebbe una scheda con PoW non valida o con firma del token non corrispondente, causando il rifiuto da parte dell'AE.
   \item \textbf{Attacchi DDoS e Brute-Force:} il protocollo mitiga gli attacchi di saturazione utilizzando difese specifiche per ciascun nodo.
     \begin{itemize}
-      \item \textit{Lato AE (Ricezione Voti):} l'adozione di una Proof of Work (PoW) adattiva funge da filtro preventivo per lo spam prima della validazione crittografica. Il meccanismo distingue la tipologia di attacco: per gli attacchi DoS basilari, in cui la PoW non viene risolta, la richiesta viene immediatamente esclusa dall'AE senza alterare la difficoltà. Per gli attacchi più sofisticati, la difficoltà della PoW viene aumentata esponenzialmente per innalzare il costo computazionale per l'attaccante. Tale approccio richiede una calibrazione accurata dei parametri: una configurazione eccessivamente restrittiva potrebbe paradossalmente indurre una condizione di \textit{self-inflicted denial of service}, degradando le prestazioni o impedendo l'accesso agli utenti legittimi. Per evitare che l'attaccante stesso induca questa condizione a danno degli onesti, e per impedire il precalcolo delle PoW, la versione implementata lega la PoW a una challenge del server e calcola la difficoltà per IP (Sezione~\ref{sec:mod38}).
-      \item \textit{Lato SA (Autenticazione):} per proteggere l'endpoint di login da attacchi di forza bruta e flood di richieste, è implementato un meccanismo rigoroso di Rate Limiting su base IP. Il sistema mantiene una struttura dati in memoria (una \textit{deque} di timestamp per ciascun indirizzo IP) che implementa una finestra scorrevole (\textit{sliding window}): sono ammesse al massimo 10 richieste ogni 60 secondi per singolo IP. Superata tale soglia, il SA rigetta le connessioni in ingresso a basso costo computazionale, prevenendo la saturazione della CPU necessaria per la generazione e la firma RSA-PSS dei token legittimi. Il limite per IP non ferma da solo un brute force distribuito su molti indirizzi né l'enumerazione degli account: le contromisure aggiuntive (IP reale della connessione, blocco per account con attesa crescente, tempi di risposta indistinguibili) sono descritte nella Sezione~\ref{sec:mod39}.
+      \item \textit{Lato AE (Ricezione Voti):} l'adozione di una Proof of Work (PoW) adattiva funge da filtro preventivo per lo spam prima della validazione crittografica. Il meccanismo distingue la tipologia di attacco: per gli attacchi DoS basilari, in cui la PoW non viene risolta, la richiesta viene immediatamente esclusa dall'AE senza alterare la difficoltà. Per gli attacchi più sofisticati, la difficoltà della PoW viene aumentata esponenzialmente per innalzare il costo computazionale per l'attaccante.
+
+      Tale approccio richiede una calibrazione accurata dei parametri: una configurazione eccessivamente restrittiva potrebbe paradossalmente indurre una condizione di \textit{self-inflicted denial of service}, degradando le prestazioni o impedendo l'accesso agli utenti legittimi.
+
+      Per evitare che l'attaccante stesso induca questa condizione a danno degli onesti, e per impedire il precalcolo delle PoW, la versione implementata lega la PoW a una challenge del server e calcola la difficoltà per IP (Sezione~\ref{sec:mod38}).
+      \item \textit{Lato SA (Autenticazione):} per proteggere l'endpoint di login da attacchi di forza bruta e flood di richieste, è implementato un meccanismo rigoroso di Rate Limiting su base IP. Il sistema mantiene una struttura dati in memoria (una \textit{deque} di timestamp per ciascun indirizzo IP) che implementa una finestra scorrevole (\textit{sliding window}): sono ammesse al massimo 10 richieste ogni 60 secondi per singolo IP. Superata tale soglia, il SA rigetta le connessioni in ingresso a basso costo computazionale, prevenendo la saturazione della CPU necessaria per la generazione e la firma RSA-PSS dei token legittimi.
+
+      Il limite per IP non ferma da solo un brute force distribuito su molti indirizzi né l'enumerazione degli account: le contromisure aggiuntive (IP reale della connessione, blocco per account con attesa crescente, tempi di risposta indistinguibili) sono descritte nella Sezione~\ref{sec:mod39}.
     \end{itemize}
 \end{itemize}
 
@@ -1280,7 +1308,7 @@ Il protocollo garantisce la pseudonimia delle schede nel registro ma non l'anoni
 La segretezza del voto è garantita solo se SA e AE non colludono. In caso di collusione, è teoricamente possibile correlare i log di autenticazione con le schede cifrate tramite analisi temporale. Soluzioni crittografiche che eliminino questa assunzione (es. blind signature, threshold decryption, mix-net) sono state considerate ma ritenute sproporzionate rispetto al contesto applicativo e ai vincoli del corso. La separazione architetturale tra SA e AE riduce il rischio nella pratica, anche se non lo elimina formalmente.
 
 \subsubsection{Riempimento delle Urne fino al Numero di Token Emessi}
-Il Bulletin Board pubblica per ogni scheda il ciphertext, ma non il token che ne ha autorizzato il deposito: il nonce del token resta nello stato privato dell'AE per non offrire al SA, che conosce l'associazione nonce--identità, un modo per collegare da solo una scheda a un elettore. Ne segue che l'Observer non può verificare che ogni scheda corrisponda a un token valido. La riconciliazione (numero di schede non superiore al numero di token emessi) limita ma non elimina il problema: un'AE disonesta può aggiungere schede proprie fino al numero di token rilasciati a elettori che non hanno votato, e un SA disonesto può firmare token aggiuntivi a nome degli astenuti.
+Il Bulletin Board pubblica per ogni scheda il ciphertext, ma non il token che ne ha autorizzato il deposito: il nonce del token resta nello stato privato dell'AE per non offrire al SA, che conosce l'associazione tra nonce e identità, un modo per collegare da solo una scheda a un elettore. Ne segue che l'Observer non può verificare che ogni scheda corrisponda a un token valido. La riconciliazione (numero di schede non superiore al numero di token emessi) limita ma non elimina il problema: un'AE disonesta può aggiungere schede proprie fino al numero di token rilasciati a elettori che non hanno votato, e un SA disonesto può firmare token aggiuntivi a nome degli astenuti.
 
 La soluzione crittografica è la stessa che elimina la dipendenza dalla non-collusione: con le \textit{blind signature} (RSA Blind Signatures, RFC 9474) il SA firma il token senza vederne il nonce, che diventa quindi pubblicabile accanto alla scheda insieme alla firma. L'Observer potrebbe allora verificare che ogni scheda sia accompagnata da un token firmato dal SA e mai riutilizzato, senza che il SA possa ricondurre il token all'elettore. L'estensione è compatibile con l'architettura attuale ed è indicata come sviluppo futuro.
 
@@ -1289,17 +1317,6 @@ In modalità di registrazione aperta il SA accetta solo indirizzi dei domini ist
 
 \subsubsection{Disponibilità del Servizio}
 Il sistema non può garantire disponibilità assoluta in presenza di attacchi DDoS di grande scala. Le contromisure adottate (PoW adattiva su challenge del server e per IP, rate limit e blocco per account sul SA, separazione SA-AE, scalabilità orizzontale) mitigano il rischio ma non lo eliminano: una botnet con molti indirizzi distribuisce il costo della PoW, e il blocco per account può essere usato per impedire temporaneamente il login di un elettore specifico. La disponibilità è considerata una proprietà \textit{best-effort} nel contesto del progetto.
-
-% ----
-\subsection{Conclusioni}
-
-L'analisi condotta in questo work package ha verificato che il protocollo definito in WP2 soddisfa le proprietà di sicurezza identificate in WP1 nelle condizioni dichiarate, con i limiti e i compromessi esplicitati.
-
-Le proprietà di autenticità, integrità e verificabilità universale risultano robustamente garantite dai meccanismi crittografici adottati (RSA-PSS, RSA-OAEP, Merkle Tree). La segretezza del voto è garantita in modo condizionato, dipendendo dall'assenza di collusione tra SA e AE e dall'assenza di analisi del traffico a livello di rete. La verificabilità individuale è garantita, con il noto compromesso sulla receipt-freeness.
-
-Sono state identificate e implementate undici modifiche migliorative. Le prime quattro sono il commitment pubblico del numero di token emessi, il timestamp firmato nella ricevuta, l'escrow a soglia della chiave privata di decifratura (che rende crittografico il vincolo sulla segretezza durante la raccolta) e il certificate pinning delle chiavi e del certificato dell'AE. Le altre sei rafforzano in particolare la verificabilità: la decifratura verificabile di ogni scheda, la ricevuta vincolata alla radice del momento del voto, la catena di hash e la separazione di dominio nel registro, la PoW su challenge del server con difficoltà per IP, le difese del SA contro il brute force, l'atomicità delle operazioni critiche e la PKI dell'elezione, con revoca dei certificati, pinning SPKI dei server e autenticazione del pannello tramite TLS mutuo. Solo le difese del SA introducono un costo, il possibile blocco temporaneo di un account, dichiarato tra i compromessi.
-
-I compromessi dichiarati (receipt-freeness, anonimato di rete, collusione SA-AE, riempimento delle urne fino ai token emessi, idoneità degli elettori, disponibilità) sono motivati dalla scelta progettuale di privilegiare semplicità, verificabilità e praticabilità in un contesto universitario, in accordo con i principi di \textit{Economy of Mechanism} e \textit{Psychological Acceptability} richiamati in WP1.
 
 % ----
 \subsection{Riepilogo STRIDE}
@@ -1319,7 +1336,7 @@ Tampering & Integrità & Alterazione, rimozione o riordino di schede e blocchi d
 \midrule
 Repudiation & Verificabilità individuale & AE nega la ricezione di una scheda valida & Ricevuta firmata dall'AE, verifica pubblica \\
 \midrule
-Information Disclosure & Segretezza & Correlazione identità–voto, lettura anticipata delle schede, enumerazione degli account & RSA-OAEP probabilistico, separazione SA/AE, escrow a soglia della chiave, tempi di login indistinguibili \\
+Information Disclosure & Segretezza & Correlazione identità-voto, lettura anticipata delle schede, enumerazione degli account & RSA-OAEP probabilistico, separazione SA/AE, escrow a soglia della chiave, tempi di login indistinguibili \\
 \midrule
 Denial of Service & Disponibilità & Saturazione di SA o AE con richieste massive & Rate limiting per IP reale, PoW su challenge con difficoltà per IP, separazione dei componenti \\
 \midrule
@@ -1332,12 +1349,44 @@ Elevation of Privilege & Autenticità / Unicità & Voti senza token valido o mul
 
 Questo riepilogo evidenzia come le principali classi di minaccia individuate dal framework STRIDE siano state considerate esplicitamente nel progetto e affrontate tramite contromisure coerenti con le primitive crittografiche e le assunzioni dichiarate nei WP precedenti.
 
+% ----
+\subsection{Conclusioni}
+
+L'analisi condotta in questo work package ha verificato che il protocollo definito in WP2 soddisfa le proprietà di sicurezza identificate in WP1 nelle condizioni dichiarate, con i limiti e i compromessi esplicitati.
+
+Le proprietà di autenticità, integrità e verificabilità universale risultano robustamente garantite dai meccanismi crittografici adottati (RSA-PSS, RSA-OAEP, Merkle Tree). La segretezza del voto è garantita in modo condizionato, dipendendo dall'assenza di collusione tra SA e AE e dall'assenza di analisi del traffico a livello di rete. La verificabilità individuale è garantita, con il noto compromesso sulla receipt-freeness.
+
+Sono state identificate e implementate undici modifiche migliorative, in due gruppi.
+
+Le prime quattro riguardano segretezza e autenticità:
+\begin{itemize}
+  \item il commitment pubblico del numero di token emessi;
+  \item il timestamp firmato nella ricevuta;
+  \item l'escrow a soglia della chiave privata di decifratura, che rende crittografico il vincolo sulla segretezza durante la raccolta;
+  \item il certificate pinning delle chiavi e del certificato dell'AE.
+\end{itemize}
+
+Le altre sette rafforzano la verificabilità e la robustezza:
+\begin{itemize}
+  \item la decifratura verificabile di ogni scheda;
+  \item la ricevuta vincolata alla radice del momento del voto;
+  \item la catena di hash e la separazione di dominio nel registro;
+  \item la PoW su challenge del server, con difficoltà per IP;
+  \item le difese del SA contro il brute force;
+  \item l'atomicità delle operazioni critiche;
+  \item la PKI dell'elezione, con revoca dei certificati, pinning SPKI dei server e autenticazione del pannello tramite TLS mutuo.
+\end{itemize}
+
+Solo le difese del SA introducono un costo, il possibile blocco temporaneo di un account, dichiarato tra i compromessi.
+
+I compromessi dichiarati (receipt-freeness, anonimato di rete, collusione SA-AE, riempimento delle urne fino ai token emessi, idoneità degli elettori, disponibilità) sono motivati dalla scelta progettuale di privilegiare semplicità, verificabilità e praticabilità in un contesto universitario, in accordo con i principi di \textit{Economy of Mechanism} e \textit{Psychological Acceptability} richiamati in WP1.
+
 \newpage
 
 % ============================================================
 %  WP4
 % ============================================================
-\section{WP4 – Implementazione e Prestazioni}
+\section{WP4 - Implementazione e Prestazioni}
 
 % ----
 \subsection{Architettura Software e Stack Tecnologico}
@@ -1362,7 +1411,7 @@ Questo riepilogo evidenzia come le principali classi di minaccia individuate dal
   \item \textbf{Moduli di supporto:} \texttt{crypto/} raccoglie le primitive e gli schemi (\texttt{rsa\_oaep.py}, \texttt{rsa\_pss.py}, \texttt{merkle.py}, \texttt{shamir.py}, \texttt{keys.py}, \texttt{password.py}); \texttt{bb\_chain.py} gestisce la catena di hash del registro; \texttt{pki.py} la Certification Authority; \texttt{tls\_context.py} i contesti TLS di client e server; \texttt{admin\_auth.py} l'autenticazione del pannello tramite certificato client.
 \end{itemize}
 
-Questa suddivisione funzionale assicura una rigorosa separazione dei compiti, impedendo a ogni singolo attore di compromettere la riservatezza o la correttezza della consultazione.
+Con questa suddivisione nessun componente, da solo, può collegare l'identità di un elettore al suo voto né alterare il risultato senza che la modifica sia rilevabile.
 
 % ----
 \subsection{Implementazione delle Primitive Crittografiche}
@@ -1370,10 +1419,10 @@ Questa suddivisione funzionale assicura una rigorosa separazione dei compiti, im
 L'architettura di sicurezza integra algoritmi consolidati per soddisfare i requisiti teorici, avvalendosi delle librerie \texttt{cryptography} e standard ed escludendo lo sviluppo di primitive proprietarie.
 
 \begin{itemize}
-  \item \textbf{Cifratura del Voto:} La riservatezza della preferenza è assicurata mediante lo schema asimmetrico RSA con padding OAEP. In fase di invio, il modulo client genera un seed casuale tramite \texttt{os.urandom}, garantendo entropia per la protezione della scelta dell'elettore sotto la chiave pubblica dell'AE. L'integrazione di SHA-256 e il carattere probabilistico della cifratura offrono sicurezza IND-CPA, rendendo i ciphertext di voti identici sempre distinti per prevenire attacchi a dizionario. La codifica EME-OAEP con il seed scelto dal client rende la cifratura riproducibile a scrutinio concluso; allo scrutinio l'AE pubblica per ogni scheda la decifratura $\mathtt{EM} = c^{d} \bmod n$, verificabile con la chiave pubblica.
+  \item \textbf{Cifratura del Voto:} La riservatezza della preferenza è assicurata mediante lo schema asimmetrico RSA con padding OAEP. In fase di invio, il modulo client genera un seed casuale tramite \texttt{os.urandom}, garantendo entropia per la protezione della scelta dell'elettore sotto la chiave pubblica dell'AE. L'integrazione di SHA-256 e il carattere probabilistico della cifratura offrono sicurezza IND-CCA2 (nel modello a oracolo casuale), rendendo i ciphertext di voti identici sempre distinti per prevenire attacchi a dizionario. La codifica EME-OAEP con il seed scelto dal client rende la cifratura riproducibile a scrutinio concluso; allo scrutinio l'AE pubblica per ogni scheda la decifratura $\mathtt{EM} = c^{d} \bmod n$, verificabile con la chiave pubblica.
   \item \textbf{Protezione della Chiave di Decifratura:} la chiave privata RSA dell'AE è cifrata con AES-256-GCM sotto una chiave casuale, divisa in tre quote con lo schema di Shamir su $\mathrm{GF}(2^{521}-1)$ (soglia 2); gli impegni SHA-256 sulle quote sono pubblicati nel blocco iniziale.
   \item \textbf{Credenziali e Proof of Work:} le password sono salvate con PBKDF2-HMAC-SHA256 (600.000 iterazioni, salt casuale) e verificate a tempo costante; le challenge della PoW sono autenticate con HMAC-SHA256.
-  \item \textbf{Firme Digitali e Token:} Per validare l'autenticità dei pacchetti e neutralizzare tentativi di alterazione, il SA emette token firmati digitalmente in formato RSA-PSS. Tale schema, basato su \textit{Probabilistic Signature Scheme}, offre robuste garanzie contro la manipolazione dei dati. La medesima tecnologia è impiegata dall'AE per sigillare le ricevute elettroniche e blindare l'integrità del registro pubblico.
+  \item \textbf{Firme Digitali e Token:} il SA firma i token con RSA-PSS (\textit{Probabilistic Signature Scheme}), così che l'AE possa verificarne l'autenticità senza conoscere l'elettore. Lo stesso schema è usato dall'AE per firmare le ricevute e i blocchi del registro pubblico.
   \item \textbf{Canale di Comunicazione e PKI:} le comunicazioni avvengono esclusivamente su HTTPS con certificati X.509 emessi dalla Certification Authority dell'elezione (\texttt{pki.py}), su richiesta di ciascun ente tramite CSR. Il client accetta solo la CA dell'elezione (non quelle pubbliche del sistema), controlla la revoca tramite la CRL firmata dalla CA e confronta l'impronta SPKI della chiave del server con il pin distribuito. Il pannello si autentica presso i server con un certificato client (TLS mutuo). La configurazione TLS è centralizzata in \texttt{tls\_context.py}: il materiale è prodotto con la libreria \texttt{cryptography}, le connessioni sono gestite dal modulo \texttt{ssl} della libreria standard, a cui \texttt{requests} viene collegato tramite un adattatore che fornisce il contesto TLS configurato.
 \end{itemize}
 
@@ -1463,7 +1512,7 @@ La solidità è stata validata attraverso una suite di 19 test automatici, esegu
 
 \textbf{Test offline.}
 \begin{itemize}
-  \item \textbf{Attacco a Dizionario e Analisi di Frequenza (\texttt{dictionary\_attack\_test.py}):} verifica l'indistinguibilità (IND-CPA) della cifratura RSA-OAEP: cifrature ripetute dello stesso voto producono ciphertext sempre diversi e il confronto con il dizionario dei voti possibili fallisce.
+  \item \textbf{Attacco a Dizionario e Analisi di Frequenza (\texttt{dictionary\_attack\_test.py}):} verifica l'indistinguibilità della cifratura RSA-OAEP: cifrature ripetute dello stesso voto producono ciphertext sempre diversi e il confronto con il dizionario dei voti possibili fallisce.
   \item \textbf{Man-in-the-Middle sulle Chiavi (\texttt{mitm\_key\_}\allowbreak\texttt{substitution\_attack.py}):} l'attaccante sostituisce le chiavi pubbliche dell'AE nel registro e \emph{ri-firma} il blocco iniziale con la propria chiave, così che la verifica della firma risulti valida; il test verifica che a fermare l'attacco sia il pinning delle impronte in \texttt{pins.json}.
   \item \textbf{Manomissione del Registro (\texttt{ledger\_tampering\_test.py}):} un amministratore corrotto modifica una scheda già registrata; la ricevuta rilasciata al momento del voto rileva la riscrittura tramite la consistenza del prefisso del registro, e un nodo interno presentato come foglia (seconda preimmagine) viene rifiutato grazie alla separazione di dominio.
   \item \textbf{Escrow a Soglia della Chiave Privata (\texttt{key\_escrow\_test.py}):} con accesso al file cifrato e all'intero registro, nessun dato pubblico e nessuna singola quota sbloccano la chiave; qualunque coppia di scrutatori la ricostruisce; quote manomesse, file alterato e riuso per un'altra elezione sono bloccati dall'autenticazione AES-GCM.
@@ -1504,7 +1553,7 @@ La tabella~\ref{tab:esiti_test} sintetizza l'esito delle simulazioni di attacco,
 \toprule
 \textbf{Modulo di Test} & \textbf{Vettore di Attacco} & \textbf{Meccanismo di Difesa} & \textbf{Status} \\
 \midrule
-\url{dictionary_attack_test.py} & Analisi di frequenza & IND-CPA (RSA-OAEP) & PASS \\
+\url{dictionary_attack_test.py} & Analisi di frequenza & Cifratura probabilistica (RSA-OAEP) & PASS \\
 \url{mitm_key_substitution_attack.py} & Sostituzione chiavi con blocco ri-firmato & Pinning delle impronte & PASS \\
 \url{ledger_tampering_test.py} & Riscrittura del registro, seconda preimmagine & Ricevuta al voto, separazione di dominio & PASS \\
 \url{key_escrow_test.py} & Decifratura anticipata & Escrow Shamir 2-su-3 & PASS \\
@@ -1589,12 +1638,12 @@ Liveness / Attacco Misto (\url{dos_resilience_test.py}) & 20 thread invalidi + 6
 
 \subsection{Vincoli Sperimentali e Limiti del Testbed}
 
-Al fine di interpretare correttamente i parametri prestazionali emersi, segnatamente per quanto concerne la resilienza al Denial of Service e la garanzia di Liveness, risulta fondamentale contestualizzare i vincoli dell'attuale ambiente di simulazione.
+Per interpretare correttamente i tempi misurati, in particolare quelli sulla resilienza al Denial of Service e sulla \textit{liveness}, occorre tenere presenti i vincoli dell'ambiente di simulazione.
 
 La suite ha previsto l'esecuzione simultanea dei nodi autoritativi (SA ed AE), dei client legittimi e dei carichi ostili su un'unica macchina fisica operante in localhost, con contesa delle risorse di CPU tra risoluzione della PoW, operazioni RSA e gestione dei numerosi thread concorrenti.
 
 L'analisi delle misure mostra tuttavia che la componente dominante della latenza non è il calcolo. Su Windows il nome \texttt{localhost} viene risolto prima nell'indirizzo IPv6 \texttt{::1}, su cui i server Flask non sono in ascolto: ogni nuova connessione attende circa 2~s prima di ripiegare su IPv4 \texttt{127.0.0.1}. Lo stesso login misurato verso \texttt{127.0.0.1} richiede circa 0,37~s, dovuti quasi interamente alle 600.000 iterazioni di PBKDF2. Il tempo medio di risposta di circa 2,05~s per richiesta, a fronte di una PoW risolta in circa 0,1~ms, e la latenza di circa 4,09~s per un voto onesto, che comprende due richieste (challenge e invio), sono quindi in larga parte dovuti a questo ritardo di risoluzione.
 
-Pertanto i tempi rilevati rappresentano una stima pessimistica, non indicativa del costo delle contromisure: in un ambiente con risoluzione dei nomi corretta, o indirizzando i server tramite IP, la latenza di un voto sarebbe dominata dal costo di PBKDF2 per l'autenticazione e dalle operazioni RSA, nell'ordine delle centinaia di millisecondi. Il mantenimento della piena operatività degli elettori onesti anche in queste condizioni sfavorevoli conferma la robustezza della logica applicativa.
+Pertanto i tempi rilevati rappresentano una stima pessimistica, non indicativa del costo delle contromisure: in un ambiente con risoluzione dei nomi corretta, o indirizzando i server tramite IP, la latenza di un voto sarebbe dominata dal costo di PBKDF2 per l'autenticazione e dalle operazioni RSA, nell'ordine delle centinaia di millisecondi. Anche in queste condizioni sfavorevoli gli elettori onesti hanno completato tutte le votazioni dei test, ma su un'unica macchina locale questo risultato non permette di stimare il comportamento sotto un carico reale.
 
 \end{document}
