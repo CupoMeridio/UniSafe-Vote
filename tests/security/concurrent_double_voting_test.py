@@ -122,7 +122,11 @@ def main():
         print(f"FASE 3 — {PARALLEL_AUTHS} richieste di token simultanee dello stesso elettore (nonce diversi)")
         print("-" * 70)
         voter = base.VOTERS[1]
-        print(f"  Elettore: {voter['username']} (non ancora autenticato)")
+        print("  Un elettore malevolo vorrebbe più token e li chiede tutti nello stesso istante,")
+        print("  ciascuno con un nonce DIVERSO. Se il SA controllasse \"ha già una firma?\" e solo")
+        print("  dopo la registrasse, più richieste supererebbero il controllo e otterrebbero")
+        print("  più firme, cioè più voti. Il SA ne deve firmare esattamente una.")
+        print(f"\n  Elettore: {voter['username']} (non ancora autenticato)")
 
         def authenticate(i: int) -> dict:
             # Ogni richiesta ha un proprio nonce: il SA non può distinguere "lo

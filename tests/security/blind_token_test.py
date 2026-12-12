@@ -3,7 +3,8 @@ Test delle firme cieche (RFC 9474) e del riempimento delle urne.
 
 Il token di voto è firmato alla cieca dal SA: il SA firma un messaggio che non
 vede, e la firma risultante è una normale RSA-PSS. Il test (offline, nessun
-server) verifica quattro cose:
+server) mostra passo per passo cosa fanno elettore, SA e osservatore, e
+verifica quattro cose:
 
   1. Correttezza: la firma ottenuta dopo aver rimosso l'accecamento è valida
      con la verifica RSA-PSS standard (interoperabilità) e solo per il proprio
@@ -40,6 +41,12 @@ from observer import check_vote_tokens
 ELECTION_ID = "elezione_test_firme_cieche"
 
 
+def short(hex_or_bytes, n: int = 20) -> str:
+    """Anteprima di un valore esadecimale: inizio e fine, con la lunghezza in byte."""
+    h = hex_or_bytes.hex() if isinstance(hex_or_bytes, (bytes, bytearray)) else hex_or_bytes
+    return f"{h[:n]}...{h[-8:]} ({len(h) // 2} byte)"
+
+
 def issue_token(sa_private, sa_public, election_id: str = ELECTION_ID):
     """
     Simula l'emissione completa: l'elettore accieca, il SA firma, l'elettore finalizza.
@@ -61,6 +68,14 @@ def main():
     print("=" * 80)
     print("  TEST FIRME CIECHE (RFC 9474) E RIEMPIMENTO DELLE URNE")
     print("=" * 80)
+    print("""
+Perché le firme cieche. Il token autorizza un elettore a votare una volta. Se
+lo generasse il SA, il SA ne conoscerebbe il nonce: colludendo con l'AE potrebbe
+riconoscere la scheda di un elettore, e il token non si potrebbe pubblicare
+accanto alla scheda. Con una firma cieca il token lo crea l'elettore e il SA lo
+firma senza vederlo: il SA sa CHI ha ricevuto una firma, ma non vedrà mai il
+nonce che finirà nel registro pubblico.
+""")
 
     sa_token_private, sa_token_public = generate_rsa_keypair()
     sa_sign_private, sa_sign_public = generate_rsa_keypair()   # chiave con cui il SA firma i blocchi
@@ -72,13 +87,26 @@ def main():
     # ---------------------------------------------------------------------- #
     # 1. Correttezza e interoperabilità                                       #
     # ---------------------------------------------------------------------- #
-    print("\n" + "-" * 80)
-    print("FASE 1 - Correttezza dello schema e interoperabilità")
     print("-" * 80)
-    msg = vote_token.token_message(ELECTION_ID, secrets.token_hex(16))
+    print("FASE 1 - Il protocollo passo per passo")
+    print("-" * 80)
+    print("Si esegue un'emissione completa e si guarda cosa conosce ciascuno.\n")
+    nonce = secrets.token_hex(16)
+    msg = vote_token.token_message(ELECTION_ID, nonce)
+    print(f"  [Elettore] sceglie un nonce casuale:        {nonce}")
+    print(f"  [Elettore] messaggio da far firmare:        {msg.decode()}")
     prefix, blinded, inv = blind_rsa.blind(sa_token_public, msg)
+    print(f"  [Elettore] lo accieca con la chiave del SA: {short(blinded)}")
+    print("             Questo valore è tutto ciò che il SA riceve: il fattore casuale r lo")
+    print("             rende indipendente dal messaggio, quindi non rivela né nonce né token.")
     blind_sig = blind_rsa.blind_sign(sa_token_private, blinded)
+    print(f"  [SA]       firma alla cieca:                {short(blind_sig)}")
+    print("             Il SA ha verificato le credenziali dell'elettore, ma non sa cosa ha firmato.")
     signature = blind_rsa.finalize(sa_token_public, prefix, msg, blind_sig, inv)
+    print(f"  [Elettore] rimuove l'accecamento:           {short(signature)}")
+    print(f"             Firma cieca e firma finale sono diverse: {'sì' if signature != blind_sig else 'NO'}."
+          " Il SA non può riconoscere il token")
+    print("             che verrà pubblicato accanto alla scheda (firma finale = firma cieca * r^-1).")
 
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
@@ -89,15 +117,17 @@ def main():
         standard_ok = True
     except InvalidSignature:
         standard_ok = False
-    print(f"  Verifica RSA-PSS standard (libreria cryptography):  {'OK' if standard_ok else 'FAIL'}")
+    print(f"  [Chiunque] verifica con la RSA-PSS standard della libreria (non il nostro codice): "
+          f"{'firma VALIDA' if standard_ok else 'FIRMA NON VALIDA'}")
 
+    print("\n  Controlli sul rifiuto: la stessa firma non deve valere per altro.")
     wrong = {
-        "altro messaggio": not blind_rsa.verify(sa_token_public, prefix, msg + b"x", signature),
-        "altro prefisso": not blind_rsa.verify(sa_token_public, secrets.token_bytes(32), msg, signature),
-        "altra chiave": not blind_rsa.verify(generate_rsa_keypair()[1], prefix, msg, signature),
+        "un altro messaggio": not blind_rsa.verify(sa_token_public, prefix, msg + b"x", signature),
+        "un altro prefisso": not blind_rsa.verify(sa_token_public, secrets.token_bytes(32), msg, signature),
+        "un'altra chiave": not blind_rsa.verify(generate_rsa_keypair()[1], prefix, msg, signature),
     }
     for label, rejected in wrong.items():
-        print(f"  Firma verificata con {label:<16} → {'rifiutata' if rejected else 'ACCETTATA'}")
+        print(f"    verificata come firma di {label:<20} → {'rifiutata (corretto)' if rejected else 'ACCETTATA (errore)'}")
 
     tampered = bytearray(blind_sig)
     tampered[10] ^= 0x01
@@ -106,9 +136,10 @@ def main():
         sa_tamper_detected = False
     except ValueError:
         sa_tamper_detected = True
-    print(f"  Risposta del SA alterata → il client {'se ne accorge' if sa_tamper_detected else 'NON se ne accorge'}")
+    print("    un SA scorretto che altera la propria risposta (1 bit):")
+    print(f"      il client controlla la firma prima di accettarla → {'se ne accorge' if sa_tamper_detected else 'NON se ne accorge'}")
     phase1 = standard_ok and all(wrong.values()) and sa_tamper_detected
-    print(f"\n  {'[PASS]' if phase1 else '[FAIL]'} Fase 1")
+    print(f"\n  {'[PASS]' if phase1 else '[FAIL]'} Fase 1: la firma cieca è corretta e verificabile con strumenti standard.")
     results["phase1_correctness"] = {"standard_verification": standard_ok,
                                      "negative_checks": wrong, "tampered_blind_signature_detected": sa_tamper_detected,
                                      "passed": phase1}
@@ -119,19 +150,30 @@ def main():
     print("\n" + "-" * 80)
     print("FASE 2 - Cecità: il SA non può collegare i token agli elettori")
     print("-" * 80)
+    print("""Il SA conserva, per ogni elettore, il messaggio accecato e la firma cieca. Dopo il
+voto i token compaiono sul registro pubblico, in ordine sparso. Può il SA capire
+quale token appartiene a quale elettore? Per riuscirci dovrebbe trovare, per ogni
+elettore i e token j, un fattore r che trasformi il token j nel messaggio accecato
+di i:   messaggio_accecato_i = (codifica del token j) * r^e  (mod n).
+Il SA conosce la chiave privata d, quindi può calcolare r = (m_i / x_j)^d. Il punto
+è che questo r ESISTE SEMPRE: ogni associazione è compatibile con ciò che il SA
+ricorda, quindi il SA non ha alcun modo di preferirne una.
+""")
     voters = ["vitto.posti", "matty.sanz", "carlo.deluca"]
     issued = {v: issue_token(sa_token_private, sa_token_public) for v in voters}
     # Ciò che il SA conosce: per ogni elettore, messaggio accecato e firma cieca.
     sa_view = {v: int(issued[v][2], 16) for v in voters}
+    for v in voters:
+        print(f"  Il SA ricorda di {v:<13} messaggio accecato {short(issued[v][2], 12)}")
     # Ciò che è pubblico: i token accanto alle schede, in ordine casuale.
     published = [issued[v][0] for v in voters]
     secrets.SystemRandom().shuffle(published)
+    print()
+    for j, tok in enumerate(published):
+        print(f"  Token pubblicato {j + 1}: nonce {tok['nonce']}")
 
-    print("  Per ogni elettore i e ogni token pubblicato j si cerca un fattore r tale che")
-    print("  messaggio_accecato_i = (codifica del token j) * r^e  (mod n).")
-    print("  Il SA, che conosce d, lo calcola sempre: r = (m_i / x_j)^d.\n")
-    header = "  " + " " * 14 + "".join(f"token {j + 1:<8}" for j in range(len(published)))
-    print(header)
+    print("\n  Esiste un fattore di accecamento che colleghi l'elettore al token?\n")
+    print("  " + " " * 14 + "".join(f"token {j + 1:<8}" for j in range(len(published))))
     consistent = {}
     for v in voters:
         row = []
@@ -140,11 +182,11 @@ def main():
             r = pow(sa_view[v] * pow(x, -1, n) % n, d, n)
             row.append(sa_view[v] == (x * pow(r, e, n)) % n)
             consistent[(v, j)] = row[-1]
-        print(f"  {v:<14}" + "".join(f"{'coerente':<14}" if ok else f"{'impossibile':<14}" for ok in row))
+        print(f"  {v:<14}" + "".join(f"{'sì':<14}" if ok else f"{'no':<14}" for ok in row))
     phase2 = all(consistent.values())
-    print(f"\n  Ogni elettore è compatibile con ogni token: {'sì' if phase2 else 'NO'}.")
-    print("  Lo stato del SA non permette di scegliere un'associazione piuttosto che un'altra.")
-    print(f"  {'[PASS]' if phase2 else '[FAIL]'} Fase 2")
+    print(f"\n  Tutte le {len(consistent)} associazioni sono compatibili: {'sì' if phase2 else 'NO'}.")
+    print("  Se una colonna avesse un solo 'sì', il SA saprebbe a chi appartiene quel token.")
+    print(f"  {'[PASS]' if phase2 else '[FAIL]'} Fase 2: lo stato del SA non permette di collegare scheda e identità.")
     results["phase2_blindness"] = {"voters": len(voters), "all_pairs_consistent": phase2, "passed": phase2}
 
     # ---------------------------------------------------------------------- #
@@ -153,16 +195,21 @@ def main():
     print("\n" + "-" * 80)
     print("FASE 3 - Separazione delle chiavi: la chiave dei blocchi non firma token")
     print("-" * 80)
+    print("""Il SA firma alla cieca, quindi chi riceve una firma può farsi firmare QUALUNQUE
+messaggio. Se il SA usasse la stessa chiave anche per firmare i blocchi del registro
+(ad esempio la riconciliazione con il numero di token emessi), un elettore potrebbe
+farsi "firmare" un blocco falso. Per questo i token hanno una chiave dedicata.
+Si simula un elettore che ottiene una firma con la chiave dei blocchi e la presenta
+come token.
+""")
     token_wrong_key, *_ = issue_token(sa_sign_private, sa_sign_public)
     accepted_wrong = vote_token.verify_token(sa_token_public, ELECTION_ID, token_wrong_key)
     token_ok, *_ = issue_token(sa_token_private, sa_token_public)
     accepted_ok = vote_token.verify_token(sa_token_public, ELECTION_ID, token_ok)
-    print(f"  Token firmato con la chiave dei token:   {'accettato' if accepted_ok else 'RIFIUTATO'}")
-    print(f"  Token firmato con la chiave dei blocchi: {'ACCETTATO' if accepted_wrong else 'rifiutato'}")
-    print("  (chi ha ottenuto una firma cieca può farsi firmare qualunque messaggio:")
-    print("   con una chiave unica potrebbe fabbricare anche le firme dei blocchi del SA)")
+    print(f"  Token firmato con la chiave dei token:   {'ACCETTATO (corretto)' if accepted_ok else 'RIFIUTATO (errore)'}")
+    print(f"  Token firmato con la chiave dei blocchi: {'ACCETTATO (errore)' if accepted_wrong else 'rifiutato (corretto)'}")
     phase3 = accepted_ok and not accepted_wrong
-    print(f"\n  {'[PASS]' if phase3 else '[FAIL]'} Fase 3")
+    print(f"\n  {'[PASS]' if phase3 else '[FAIL]'} Fase 3: le due chiavi non sono intercambiabili.")
     results["phase3_key_separation"] = {"valid_token_accepted": accepted_ok,
                                         "block_key_token_accepted": accepted_wrong, "passed": phase3}
 
@@ -172,23 +219,44 @@ def main():
     print("\n" + "-" * 80)
     print("FASE 4 - Riempimento delle urne da parte dell'AE")
     print("-" * 80)
+    print("""Un'AE disonesta vorrebbe aggiungere schede che nessun elettore ha votato. Ora
+il token è pubblicato accanto a ogni scheda e l'Observer lo controlla. Si costruisce
+un registro con 3 schede oneste e 3 aggiunte dall'AE, e si guarda cosa dice
+l'Observer scheda per scheda.
+""")
     init_data = {"election_id": ELECTION_ID, "sa_token_public": serialize_public_key(sa_token_public)}
-    honest = [vote_block(issued[v][0]) for v in voters]
+    honest = [(f"onesta ({v})", vote_block(issued[v][0])) for v in voters]
     stuffed = [
-        vote_block({"nonce": secrets.token_hex(16), "prefix": secrets.token_hex(32),
-                    "signature": secrets.token_hex(256)}),                       # token inventato
-        vote_block(token_wrong_key),                                             # firma con la chiave sbagliata
-        vote_block(issued[voters[0]][0]),                                        # token già usato, riproposto
+        ("AE: token inventato (firma casuale)",
+         vote_block({"nonce": secrets.token_hex(16), "prefix": secrets.token_hex(32),
+                     "signature": secrets.token_hex(256)})),
+        ("AE: firma con la chiave sbagliata", vote_block(token_wrong_key)),
+        (f"AE: token già usato ({voters[0]}) riproposto", vote_block(issued[voters[0]][0])),
     ]
-    n_ok, bad_ok, dup_ok = check_vote_tokens([{"type": "init", "data": init_data}] + honest, init_data)
-    print(f"  Registro onesto ({n_ok} schede): token non validi {bad_ok}, nonce duplicati {dup_ok}")
-    n_st, bad_st, dup_st = check_vote_tokens([{"type": "init", "data": init_data}] + honest + stuffed, init_data)
-    print(f"  Registro con 3 schede aggiunte dall'AE ({n_st} schede):")
-    print(f"    schede senza un token valido del SA: {bad_st}  (attese: [3, 4])")
-    print(f"    schede con nonce già comparso:       {dup_st}  (atteso: [5])")
+    ballots = honest + stuffed
+
+    print("  Registro pubblicato dall'AE:")
+    nonces_seen = set()
+    expected = []
+    for i, (label, block) in enumerate(ballots):
+        published_token = {"election_id": ELECTION_ID, **block["data"]["token"]}
+        valid = vote_token.verify_token(sa_token_public, ELECTION_ID, published_token)
+        duplicate = valid and published_token["nonce"] in nonces_seen
+        nonces_seen.add(published_token["nonce"]) if valid else None
+        verdict = ("FIRMA NON VALIDA" if not valid else "NONCE GIÀ USATO" if duplicate else "ok")
+        expected.append(verdict)
+        print(f"    scheda {i}: {label:<46} → Observer: {verdict}")
+
+    n_ok, bad_ok, dup_ok = check_vote_tokens([{"type": "init", "data": init_data}] + [b for _, b in honest], init_data)
+    n_st, bad_st, dup_st = check_vote_tokens([{"type": "init", "data": init_data}] + [b for _, b in ballots], init_data)
+    print(f"\n  check_vote_tokens sul registro onesto ({n_ok} schede):   non validi {bad_ok}, nonce duplicati {dup_ok}")
+    print(f"  check_vote_tokens sul registro con le 3 aggiunte ({n_st} schede):")
+    print(f"      schede senza un token valido del SA: {bad_st}   (attese: [3, 4])")
+    print(f"      schede con un nonce già comparso:    {dup_st}   (atteso: [5])")
     phase4 = (not bad_ok and not dup_ok and bad_st == [3, 4] and dup_st == [5])
-    print("  Senza la chiave del SA l'AE non può produrre un token valido: ogni scheda in più è visibile.")
-    print(f"\n  {'[PASS]' if phase4 else '[FAIL]'} Fase 4")
+    print("  Senza la chiave del SA l'AE non può produrre un token valido: ogni scheda in più è visibile")
+    print("  a chiunque esegua l'Observer, senza bisogno della collaborazione degli elettori.")
+    print(f"\n  {'[PASS]' if phase4 else '[FAIL]'} Fase 4: l'AE da sola non può riempire le urne.")
     results["phase4_ballot_stuffing"] = {"honest_flagged": bad_ok + dup_ok,
                                          "stuffed_invalid_indices": bad_st, "stuffed_duplicate_indices": dup_st,
                                          "passed": phase4}

@@ -81,13 +81,37 @@ def forge_token(signing_private, signing_public, election_id: str) -> dict:
     return vote_token.finish_request(signing_public, state, blind_signature.hex())
 
 
+
+
+def short(hex_str: str, n: int = 20) -> str:
+    """Anteprima di un valore esadecimale: inizio e fine, con la lunghezza in byte."""
+    return f"{hex_str[:n]}...{hex_str[-8:]} ({len(hex_str) // 2} byte)"
+
+
+def show_token(label: str, token: dict) -> None:
+    print(f"  {label}")
+    print(f"    election_id: {token['election_id']}")
+    print(f"    nonce:       {token['nonce']}   (scelto dall'elettore)")
+    print(f"    prefix:      {short(token['prefix'])}")
+    print(f"    signature:   {short(token['signature'])}   (firma del SA)")
+
+
 def main():
     print("=" * 80)
     print("  TEST TOKEN HOARDING E FIRMA CIECA DEL TOKEN")
     print("=" * 80)
+    print("""
+Il token autorizza un elettore a votare una sola volta. Lo genera l'elettore e il
+SA lo firma alla cieca, senza vederne il nonce. Questo test guarda il sistema in
+funzione (SA e AE reali) e mostra quattro cose:
+  1. un elettore non riesce ad accumulare più token;
+  2. un token falsificato non viene accettato dall'AE;
+  3. un token regolare porta a un voto accettato, e non si può riusare;
+  4. il SA, pur conoscendo tutti gli elettori, non sa quale token è il loro.
+""")
     procs = {}
     try:
-        print("\n[SETUP] Inizializzazione elezione e avvio dei server...")
+        print("[SETUP] Inizializzazione elezione e avvio dei server...")
         ensure_tls_certs()
         init_data = create_test_election("token_hoarding_test", VOTERS, CANDIDATES)
         procs = start_servers()
@@ -103,29 +127,38 @@ def main():
         print("\n" + "-" * 80)
         print("TEST 1 - Token hoarding: un elettore ottiene una sola firma")
         print("-" * 80)
+        print("Un elettore malevolo vorrebbe più token per votare più volte. Il SA firma un solo\n"
+              "messaggio accecato per elettore: si prova a chiederne più di uno.\n")
         r1, token1, state1 = request_token(voter["username"], voter["password"], verify=sa_verify())
         assert r1.status_code == 200, "Prima richiesta di token fallita!"
-        print(f"  Richiesta 1 (nonce scelto dall'elettore): HTTP {r1.status_code}, nonce {token1['nonce']}")
+        print(f"  Richiesta 1: l'elettore invia il messaggio accecato {short(state1['blinded_msg'], 12)}")
+        print(f"               SA → HTTP {r1.status_code}, firma cieca restituita; l'elettore la finalizza:")
+        show_token("Token ottenuto:", token1)
 
-        # Stesso messaggio accecato: la risposta del SA va persa e l'elettore riprova.
+        print("\n  Richiesta 2: la risposta del SA si è persa; l'elettore riprova con LO STESSO messaggio.")
         r2, token2, _ = request_token(voter["username"], voter["password"], state=state1, verify=sa_verify())
         recovered = r2.status_code == 200 and token2 == token1
-        print(f"  Richiesta 2 (STESSO messaggio accecato):  HTTP {r2.status_code}, "
-              f"token identico: {'sì' if recovered else 'no'}")
+        print(f"               SA → HTTP {r2.status_code}; il token ottenuto è identico al primo: "
+              f"{'sì' if recovered else 'NO'}")
+        print("               (stesso messaggio = stesso token: nessuna nuova credenziale, solo recupero)")
 
-        # Messaggio diverso: l'elettore vorrebbe un secondo token.
+        print("\n  Richiesta 3: l'elettore genera un NUOVO nonce e chiede un secondo token.")
         r3, token3, _ = request_token(voter["username"], voter["password"], verify=sa_verify())
         refused = r3.status_code == 409 and token3 is None
-        print(f"  Richiesta 3 (NUOVO nonce, secondo token): HTTP {r3.status_code} - {r3.json().get('error')}")
+        print(f"               SA → HTTP {r3.status_code} - {r3.json().get('error')}")
         test1_pass = recovered and refused
-        print(f"\n  {'[PASS]' if test1_pass else '[FAIL]'} TEST 1: un solo token per elettore, recuperabile ma non duplicabile.")
+        print(f"\n  {'[PASS]' if test1_pass else '[FAIL]'} TEST 1: un solo token per elettore, "
+              "recuperabile ma non duplicabile.")
 
         # ------------------------------------------------------------------ #
         # TEST 2 - Token non autentici                                         #
         # ------------------------------------------------------------------ #
         print("\n" + "-" * 80)
-        print("TEST 2 - Token non autentici rifiutati dall'AE (401)")
+        print("TEST 2 - Token non autentici rifiutati dall'AE")
         print("-" * 80)
+        print("L'AE accetta solo un token con la firma del SA, fatta con la chiave dei token, sul\n"
+              "messaggio di QUESTA elezione. Si provano quattro falsificazioni; ciascuna si presenta\n"
+              "all'AE con scheda e Proof of Work regolari, quindi l'unico difetto è il token.\n")
         sa_sign_private = load_private_key("sa_sign")
         sa_sign_public = sa_sign_private.public_key()
         sa_token_private = load_private_key("sa_token")
@@ -144,7 +177,8 @@ def main():
         for label, forged in forgeries.items():
             resp = send_vote(forged, ae_pubkey)
             forgery_results[label] = resp.status_code
-            print(f"  {label:<58} → HTTP {resp.status_code} - {resp.json().get('error')}")
+            print(f"  {label}")
+            print(f"      AE → HTTP {resp.status_code} - {resp.json().get('error')}")
         test2_pass = all(code == 401 for code in forgery_results.values())
         print(f"\n  {'[PASS]' if test2_pass else '[FAIL]'} TEST 2: solo una firma del SA, con la chiave dei token, "
               f"sul messaggio dell'elezione è accettata.")
@@ -155,11 +189,20 @@ def main():
         print("\n" + "-" * 80)
         print("TEST 3 - Voto legittimo con token valido, poi replay")
         print("-" * 80)
-        valid_resp = send_vote(token1, ae_pubkey)
+        print("Con il token autentico del TEST 1 l'elettore vota; poi qualcuno prova a riusare\n"
+              "lo stesso token.\n")
+        payload = create_vote_payload(token1, ae_pubkey)
+        print(f"  Scheda cifrata (prime 60 hex): {payload['enc_vote'][:60]}...")
+        print(f"  Proof of Work (nonce): {payload['pow_nonce']}")
+        valid_resp = requests.post(f"{AE_URL}/vote", json=payload, timeout=30, verify=ae_verify())
         receipt = valid_resp.json()
-        print(f"  Voto con il token valido: HTTP {valid_resp.status_code}, leaf_index {receipt.get('leaf_index')}")
+        print(f"\n  Voto → HTTP {valid_resp.status_code}")
+        print(f"    leaf_index:   {receipt.get('leaf_index')}")
+        print(f"    merkle_proof: {len(receipt.get('merkle_proof', []))} nodi")
+        print(f"    ae_signature: {short(receipt.get('ae_signature', ''))}   (ricevuta firmata dall'AE)")
         replay_resp = send_vote(token1, ae_pubkey)
-        print(f"  Replay dello stesso token: HTTP {replay_resp.status_code} - {replay_resp.json().get('error')}")
+        print(f"\n  Replay dello stesso token (altra scheda) → HTTP {replay_resp.status_code} - "
+              f"{replay_resp.json().get('error')}")
         test3_pass = valid_resp.status_code == 200 and replay_resp.status_code == 409
         print(f"\n  {'[PASS]' if test3_pass else '[FAIL]'} TEST 3: voto accettato una volta, replay rifiutato.")
 
@@ -169,8 +212,9 @@ def main():
         print("\n" + "-" * 80)
         print("TEST 4 - Cosa sa il SA: il token pubblicato non è collegabile all'elettore")
         print("-" * 80)
-        # Un secondo elettore ottiene il token ma non vota: il SA ne conosce
-        # messaggio accecato e firma cieca esattamente come per il primo.
+        print("Si confronta ciò che il SA ha in memoria (voters.json) con il token pubblicato\n"
+              "sul Bulletin Board accanto alla scheda. Un secondo elettore ottiene il token ma\n"
+              "non vota: il SA lo tratta esattamente come il primo.\n")
         _, token_other, _ = request_token(other_voter["username"], other_voter["password"], verify=sa_verify())
         with open(VOTERS_PATH, "r", encoding="utf-8") as f:
             sa_state = f.read()  # tutto ciò che il SA conosce degli elettori
@@ -179,19 +223,25 @@ def main():
         with open(VOTERS_PATH, "r", encoding="utf-8") as f:
             sa_records = {v["username"]: v.get("blind_issuance") for v in json.load(f)}
 
+        print("  Il SA ricorda, per ogni elettore a cui ha firmato:")
+        for username, record in sa_records.items():
+            if record:
+                print(f"    {username:<13} messaggio accecato {short(record['blinded_msg'], 12)}"
+                      f"   firma cieca {short(record['blind_signature'], 12)}")
         published_token = published[0]
+        print("\n  Sul Bulletin Board, accanto alla scheda, è pubblicato:")
+        print(f"    nonce {published_token['nonce']}   firma {short(published_token['signature'], 12)}")
+
         nonce_known = published_token["nonce"] in sa_state
         signature_known = published_token["signature"] in sa_state
         sa_view = sa_records[voter["username"]]
         signature_is_blind_one = published_token["signature"] == sa_view["blind_signature"]
         sa_cannot_match = {u: (r["blinded_msg"] in published_token.values()) for u, r in sa_records.items() if r}
-        print(f"  Token pubblicato accanto alla scheda: nonce {published_token['nonce'][:16]}..., "
-              f"firma {published_token['signature'][:16]}...")
-        print(f"  Il nonce compare nello stato del SA?               {'SÌ' if nonce_known else 'no'}")
-        print(f"  La firma pubblicata compare nello stato del SA?    {'SÌ' if signature_known else 'no'}")
-        print(f"  Firma pubblicata = firma cieca rilasciata dal SA?  {'SÌ' if signature_is_blind_one else 'no'}")
-        print(f"  Elettori con un token firmato dal SA: {sum(1 for r in sa_records.values() if r)} "
-              f"(il SA non sa quale sia quello pubblicato)")
+        print(f"\n  Il nonce pubblicato compare nello stato del SA?              {'SÌ (errore)' if nonce_known else 'no'}")
+        print(f"  La firma pubblicata compare nello stato del SA?              {'SÌ (errore)' if signature_known else 'no'}")
+        print(f"  La firma pubblicata coincide con la firma cieca del SA?      {'SÌ (errore)' if signature_is_blind_one else 'no'}")
+        print(f"  Elettori con una firma del SA: {sum(1 for r in sa_records.values() if r)}; "
+              f"il SA non sa quale di loro ha emesso il token pubblicato.")
         test4_pass = not nonce_known and not signature_known and not signature_is_blind_one \
             and not any(sa_cannot_match.values())
         print(f"\n  {'[PASS]' if test4_pass else '[FAIL]'} TEST 4: il SA non può collegare la scheda a un'identità.")
@@ -200,9 +250,12 @@ def main():
         print("\n" + "=" * 80)
         print("RIEPILOGO")
         print("=" * 80)
-        print(f"  TEST 1 - Un elettore, un token:            [{'PASS' if test1_pass else 'FAIL'}]")
-        print(f"  TEST 2 - Token non autentici rifiutati:    [{'PASS' if test2_pass else 'FAIL'}]")
-        print(f"  TEST 3 - Voto legittimo, replay rifiutato: [{'PASS' if test3_pass else 'FAIL'}]")
+        print(f"  TEST 1 - Un elettore, un token:            [{'PASS' if test1_pass else 'FAIL'}]  "
+              f"secondo token → HTTP {r3.status_code}")
+        print(f"  TEST 2 - Token non autentici rifiutati:    [{'PASS' if test2_pass else 'FAIL'}]  "
+              f"{len(forgeries)} falsificazioni → HTTP 401")
+        print(f"  TEST 3 - Voto legittimo, replay rifiutato: [{'PASS' if test3_pass else 'FAIL'}]  "
+              f"voto {valid_resp.status_code}, replay {replay_resp.status_code}")
         print(f"  TEST 4 - Il SA non collega token e voto:   [{'PASS' if test4_pass else 'FAIL'}]")
         print("=" * 80)
 
