@@ -995,6 +995,9 @@ Il test tenta l'accesso amministrativo ai server reali:
                                                 certificato client)
   5. con il certificato del pannello valido   → riconciliazione e
                                                 chiusura riuscite
+  6. con un certificato revocato a server     → accettato prima della
+     già in esecuzione                            revoca, rifiutato dopo,
+                                                  senza riavviare i server
 
 Il test avvia e termina SA e AE automaticamente.
             """,

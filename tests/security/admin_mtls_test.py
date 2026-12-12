@@ -15,8 +15,16 @@ Il test usa i server reali e tenta l'accesso amministrativo in cinque modi:
   4. con il certificato del server SA            → rifiutato: non è un certificato client
   5. con il certificato del pannello valido      → riconciliazione e chiusura riuscite
 
-Il certificato revocato è emesso dalla CA dell'elezione solo per il test e
-revocato prima dell'avvio dei server, che leggono la CRL all'avvio.
+Il certificato del caso 3 è emesso dalla CA dell'elezione solo per il test e
+revocato prima dell'avvio dei server.
+
+  6. certificato valido all'avvio, revocato a server già in esecuzione
+                                                 → accettato prima della
+                                                   revoca, rifiutato dopo,
+                                                   senza riavviare i server
+
+I server rileggono la CRL a ogni nuova connessione quando il file cambia
+(tls_context.ReloadingServerContext).
 """
 
 import os
@@ -85,6 +93,8 @@ def main():
         pki.issue_entity("admin_test_revocato", pki.ADMIN_CN, "client", TLS_DIR)
         serial = pki.revoke("admin_test_revocato", TLS_DIR)
         print(f"  Certificato del pannello di prova emesso e revocato (seriale {serial[:16]}...)")
+        # Certificato del pannello valido all'avvio dei server, revocato più avanti (caso 6)
+        pki.issue_entity("admin_test_runtime", pki.ADMIN_CN, "client", TLS_DIR)
         # Certificato del pannello emesso da un'altra CA
         other = os.path.join(work, "other_ca")
         pki.init_pki(other)
@@ -93,6 +103,7 @@ def main():
         procs = start_servers()
         print("  SA e AE avviati (hanno caricato CA e CRL)")
 
+        runtime = (pki.cert_path("admin_test_runtime", TLS_DIR), pki.key_path("admin_test_runtime", TLS_DIR))
         revoked = (pki.cert_path("admin_test_revocato", TLS_DIR), pki.key_path("admin_test_revocato", TLS_DIR))
         other_ca = (pki.cert_path("admin", other), pki.key_path("admin", other))
         server_as_client = (pki.cert_path("sa", TLS_DIR), pki.key_path("sa", TLS_DIR))
@@ -109,6 +120,18 @@ def main():
         print(f"\n  Urne ancora aperte dopo i tentativi non autorizzati: {still_open}")
 
         print("\n" + "-" * 84)
+        print("REVOCA A SERVER IN ESECUZIONE (senza riavvio)")
+        print("-" * 84)
+        # Senza quote /close risponde 400 e le urne restano aperte: sonda innocua.
+        c6a = check("6. prima della revoca: /close senza quote", *admin_call(AE_URL, "close", runtime, {}), "HTTP 400")
+        serial = pki.revoke("admin_test_runtime", TLS_DIR)
+        print(f"  Certificato revocato e CRL ripubblicata (seriale {serial[:16]}...), server non riavviati")
+        c6b = check("6. dopo la revoca: /close", *admin_call(AE_URL, "close", runtime, close_payload()), "TLS rifiutato")
+        c6c = check("6. dopo la revoca: /reconcile", *admin_call(SA_URL, "reconcile", runtime), "TLS rifiutato")
+        still_open_after_revocation = urns_open()
+        print(f"\n  Urne ancora aperte dopo la revoca: {still_open_after_revocation}")
+
+        print("\n" + "-" * 84)
         print("PANNELLO CON IL CERTIFICATO VALIDO")
         print("-" * 84)
         c5a = check("5. certificato del pannello: /reconcile", *admin_call(SA_URL, "reconcile", admin_cert()), "HTTP 200")
@@ -116,7 +139,8 @@ def main():
         closed = not urns_open()
         print(f"\n  Urne chiuse e scrutinio eseguito: {closed}")
 
-        passed = all([c1, c1b, c2, c3, c4, still_open, c5a, c5b, closed])
+        runtime_ok = c6a and c6b and c6c and still_open_after_revocation
+        passed = all([c1, c1b, c2, c3, c4, still_open, runtime_ok, c5a, c5b, closed])
         print("\n" + "=" * 84)
         print("RIEPILOGO")
         print("=" * 84)
@@ -124,11 +148,13 @@ def main():
         print(f"  Certificato di un'altra CA rifiutato nell'handshake:  {'PASS' if c2 else 'FAIL'}")
         print(f"  Certificato revocato rifiutato tramite CRL:           {'PASS' if c3 else 'FAIL'}")
         print(f"  Certificato di un server non accettato come client:   {'PASS' if c4 else 'FAIL'}")
+        print(f"  Revoca a server in esecuzione effettiva senza riavvio: {'PASS' if runtime_ok else 'FAIL'}")
         print(f"  Pannello con certificato valido: operazioni riuscite: {'PASS' if (c5a and c5b and closed) else 'FAIL'}")
         print("=" * 84)
         save_report(test_id="admin_mtls", test_name="TLS mutuo per le operazioni amministrative",
                     outcome="PASS" if passed else "FAIL",
                     details={"checks": checks, "urns_open_after_unauthorized": still_open,
+                             "runtime_revocation_effective": runtime_ok,
                              "closed_by_admin": closed})
     finally:
         print("\n[TEARDOWN] Spegnimento dei server e pulizia...")

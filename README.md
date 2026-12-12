@@ -137,7 +137,7 @@ python src/pki.py status          # certificati emessi e revocati
 python src/pki.py revoke ae       # revoca il certificato dell'AE
 ```
 
-I server rileggono la CRL al riavvio, i client a ogni nuova connessione.
+Server e client rileggono la CRL a ogni nuova connessione quando il file cambia: una revoca ha effetto subito, senza riavviare i server.
 
 ### 4. Modalità di Inizializzazione
 
@@ -253,5 +253,4 @@ Il progetto è un proof of concept: alcuni limiti sono intrinseci al protocollo 
 - **Riempimento delle urne**: AE o SA possono aggiungere schede fino al numero di token emessi senza che l'Observer possa contestarle (anche questo si risolve con le firme cieche, che rendono pubblicabile il token).
 - **Nessuna resistenza alla coercizione**: l'elettore conosce il seed e può dimostrare a terzi il proprio voto (servirebbero ElGamal omomorfico o mixnet).
 - **Bulletin Board, pin, quote degli scrutatori e chiave della CA su disco locale**: in un sistema reale il registro sarebbe distribuito, ogni quota custodita dal proprio scrutatore e la chiave della CA conservata offline da un ente distinto dal gestore dei server.
-- **Revoca letta all'avvio**: i server caricano la CRL all'avvio; una revoca pubblicata durante l'elezione diventa effettiva lato server solo al riavvio (i client la rileggono a ogni connessione).
 - **Registrazione senza verifica dell'email**: il dominio è controllato, ma non il possesso della casella.

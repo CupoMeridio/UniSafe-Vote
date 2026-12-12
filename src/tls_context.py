@@ -25,7 +25,9 @@ CRL); gli endpoint amministrativi controllano poi che sia quello del pannello.
 import hashlib
 import json
 import os
+import socket
 import ssl
+import threading
 from typing import Optional
 
 import requests
@@ -60,9 +62,8 @@ def load_pin(server: str, tls_dir: str = DEFAULT_TLS_DIR) -> Optional[str]:
 # Lato server
 # ---------------------------------------------------------------------------
 
-def server_ssl_context(server: str, tls_dir: str = DEFAULT_TLS_DIR) -> ssl.SSLContext:
-    """Contesto TLS del server: proprio certificato, certificato client facoltativo verificato con CA e CRL."""
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+def _configure_server_context(ctx: ssl.SSLContext, server: str, tls_dir: str) -> ssl.SSLContext:
+    """Imposta su ctx certificato del server, certificato client facoltativo, CA e CRL correnti."""
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(_p(tls_dir, f"{server}_cert.pem"), _p(tls_dir, f"{server}_key.pem"))
     ctx.verify_mode = ssl.CERT_OPTIONAL
@@ -70,6 +71,68 @@ def server_ssl_context(server: str, tls_dir: str = DEFAULT_TLS_DIR) -> ssl.SSLCo
     ctx.load_verify_locations(_p(tls_dir, "crl.pem"))
     ctx.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
     return ctx
+
+
+class ReloadingServerContext(ssl.SSLContext):
+    """
+    Contesto TLS del server che rilegge la CRL quando la CA ne pubblica una nuova.
+
+    OpenSSL carica la CRL nel contesto una sola volta: con un contesto normale
+    una revoca pubblicata a elezione in corso avrebbe effetto solo al riavvio
+    del server. Qui, a ogni nuova connessione in ingresso, si controlla se
+    crl.pem è cambiato; in tal caso si costruisce un contesto nuovo con la CRL
+    aggiornata, usato da quella connessione in poi. Se la nuova CRL non è
+    leggibile (ad esempio è in corso la scrittura) resta in uso la precedente
+    e si riprova alla connessione successiva.
+
+    Il socket in ascolto viene avvolto una sola volta, al lancio del server;
+    ogni connessione accettata passa poi di nuovo da wrap_socket.
+    """
+
+    def __new__(cls, server: str, tls_dir: str):
+        return super().__new__(cls, ssl.PROTOCOL_TLS_SERVER)
+
+    def __init__(self, server: str, tls_dir: str):
+        self._server = server
+        self._tls_dir = tls_dir
+        self._crl_path = _p(tls_dir, "crl.pem")
+        self._lock = threading.Lock()
+        self._current: Optional[ssl.SSLContext] = None
+        self._crl_stamp = None
+        _configure_server_context(self, server, tls_dir)
+        self._refresh()
+
+    def _stamp(self):
+        st = os.stat(self._crl_path)
+        return (st.st_mtime_ns, st.st_size)
+
+    def _refresh(self) -> ssl.SSLContext:
+        with self._lock:
+            try:
+                stamp = self._stamp()
+                if self._current is None or stamp != self._crl_stamp:
+                    fresh = _configure_server_context(
+                        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER), self._server, self._tls_dir)
+                    if self._current is not None:
+                        print(f"[TLS:{self._server}] CRL aggiornata: le nuove connessioni usano la lista corrente")
+                    self._current, self._crl_stamp = fresh, stamp
+            except (OSError, ssl.SSLError) as e:
+                if self._current is None:
+                    raise
+                print(f"[TLS:{self._server}] CRL non rileggibile ({e}): resta in uso la precedente")
+            return self._current
+
+    def wrap_socket(self, sock, *args, **kwargs):
+        # Il socket in ascolto non fa handshake: si avvolge con questo contesto,
+        # così accept() chiamerà di nuovo wrap_socket per ogni connessione.
+        if sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+            return super().wrap_socket(sock, *args, **kwargs)
+        return self._refresh().wrap_socket(sock, *args, **kwargs)
+
+
+def server_ssl_context(server: str, tls_dir: str = DEFAULT_TLS_DIR) -> ssl.SSLContext:
+    """Contesto TLS del server: proprio certificato, certificato client facoltativo verificato con CA e CRL."""
+    return ReloadingServerContext(server, tls_dir)
 
 
 def admin_client_cert_ok(client_cert_pem: Optional[str]) -> bool:

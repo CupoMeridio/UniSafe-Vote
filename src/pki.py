@@ -95,8 +95,11 @@ def key_path(name: str, tls_dir: str = DEFAULT_TLS_DIR) -> str:
 
 def _write(path: str, data: bytes) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as f:
+    # Scrittura atomica: un server che rilegge la CRL non ne vede mai metà.
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
         f.write(data)
+    os.replace(tmp, path)
 
 
 def _new_key() -> rsa.RSAPrivateKey:
@@ -361,7 +364,7 @@ if __name__ == "__main__":
     elif command == "revoke" and len(sys.argv) == 3:
         serial = revoke(sys.argv[2])
         print(f"Certificato '{sys.argv[2]}' revocato (seriale {serial}). CRL ripubblicata.")
-        print("I server rileggono la CRL al riavvio; i client a ogni nuova connessione.")
+        print("Server e client rileggono la CRL a ogni nuova connessione: la revoca ha effetto subito.")
     elif command == "status":
         print(status())
     else:
