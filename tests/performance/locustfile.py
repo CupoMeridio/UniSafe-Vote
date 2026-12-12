@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(PROJECT_ROOT, "src"))  # Aggiungi src/ al path p
 
 from crypto.keys import deserialize_public_key
 from crypto.rsa_oaep import encrypt
+import vote_token
 
 
 SA_URL = "https://localhost:5001"
@@ -50,8 +51,9 @@ class LegitimateUser(HttpUser):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.username: Optional[str] = None
-        self.token: Optional[str] = None
-        self.token_signature: Optional[str] = None
+        self.token: Optional[dict] = None  # token di voto firmato alla cieca dal SA
+        self.sa_token_public = None
+        self.election_id: Optional[str] = None
         self.has_voted: bool = False
         self.ae_public_key = None
 
@@ -70,6 +72,8 @@ class LegitimateUser(HttpUser):
                 bb = json.load(f)
                 ae_pub_pem = bb[0]["data"]["ae_encrypt_public"]
                 self.ae_public_key = deserialize_public_key(ae_pub_pem)
+                self.sa_token_public = deserialize_public_key(bb[0]["data"]["sa_token_public"])
+                self.election_id = bb[0]["data"]["election_id"]
         except Exception as e:
             print(f"Errore caricamento chiave AE da {bb_path}: {e}")
 
@@ -83,15 +87,20 @@ class LegitimateUser(HttpUser):
 
         self.username, password = random.choice(test_users)
 
-        # Autenticazione sul SA
+        # Autenticazione sul SA: il token lo genera il client e il SA lo firma
+        # alla cieca. Se due utenti Locust scelgono lo stesso elettore, il
+        # secondo riceve 409 (un elettore, un token) e non vota.
+        if not self.sa_token_public:
+            return
+        state = vote_token.prepare_request(self.sa_token_public, self.election_id)
         auth_response = self.client.post(
             f"{SA_URL}/authenticate",
-            json={"username": self.username, "password": password},
+            json={"username": self.username, "password": password, "blinded_msg": state["blinded_msg"]},
             headers=self.headers
         )
         if auth_response.status_code == 200:
-            self.token = auth_response.json()["token"]
-            self.token_signature = auth_response.json()["signature"]
+            self.token = vote_token.finish_request(
+                self.sa_token_public, state, auth_response.json()["blind_signature"])
 
     @task(3)  # 3 voti ogni 1 verifica
     def vote(self):
@@ -118,7 +127,6 @@ class LegitimateUser(HttpUser):
             "enc_vote": enc_vote_bytes.hex(),
             "enc_seed": enc_seed_bytes.hex(),
             "token": self.token,
-            "token_signature": self.token_signature,
             "pow_challenge": challenge["challenge"],
             "pow_nonce": pow_nonce
         }
@@ -156,8 +164,8 @@ class MaliciousDoSUser(HttpUser):
         vote_payload = {
             "enc_vote": enc_vote_bytes.hex(),
             "enc_seed": os.urandom(256).hex(),
-            "token": "dummy_token",
-            "token_signature": "dummy_signature",
+            "token": {"election_id": "x", "nonce": os.urandom(16).hex(),
+                      "prefix": os.urandom(32).hex(), "signature": os.urandom(256).hex()},
             "pow_nonce": "0000000000000000"
         }
         self.client.post(

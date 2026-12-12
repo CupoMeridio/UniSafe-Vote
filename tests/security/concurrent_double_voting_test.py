@@ -13,9 +13,11 @@ Il test verifica tre proprietà:
   Fase 2 — N schede diverse inviate in parallelo con lo STESSO token all'AE:
            deve esserne accettata esattamente una (HTTP 200), le altre
            rifiutate con HTTP 409 "Token già usato".
-  Fase 3 — N autenticazioni parallele dello stesso elettore presso il SA:
-           devono restituire tutte lo stesso token (stesso nonce). Due nonce
-           distinti significherebbero due credenziali di voto valide.
+  Fase 3 — N richieste di token in parallelo dello stesso elettore presso il
+           SA, ciascuna con un messaggio accecato DIVERSO (cioè con un nonce
+           diverso): il SA deve firmarne esattamente una (HTTP 200) e rifiutare
+           le altre con HTTP 409. Due firme significherebbero due token validi,
+           quindi due voti.
   Fase 4 — Coerenza dello stato: l'AE dichiara un solo voto e il Bulletin
            Board contiene un solo blocco di voto.
 """
@@ -33,6 +35,7 @@ sys.path.insert(0, TESTS_SEC_DIR)
 # Setup, teardown e costruzione del payload sono gli stessi del test di
 # double voting sequenziale: si riusano per garantire condizioni identiche.
 import double_voting_attack as base
+from common import request_token
 from test_reporter import save_report
 from tls_config import AE_URL, SA_URL, ae_verify, sa_verify
 
@@ -76,8 +79,8 @@ def main():
         print("\n" + "-" * 70)
         print("FASE 1 — Autenticazione e ottenimento token")
         print("-" * 70)
-        token, token_signature = base.get_valid_token()
-        token_nonce = json.loads(token)["nonce"]
+        token = base.get_valid_token()
+        token_nonce = token["nonce"]
         print(f"  Nonce del token: {token_nonce}")
 
         # ------------------------------------------------------------------ #
@@ -88,7 +91,7 @@ def main():
         print("-" * 70)
         print("  Preparazione delle schede (cifratura + Proof of Work)...")
         payloads = [
-            base.create_vote_payload(token, token_signature, candidate_index=i % 3)
+            base.create_vote_payload(token, candidate_index=i % 3)
             for i in range(PARALLEL_VOTES)
         ]
         for i, p in enumerate(payloads):
@@ -116,27 +119,30 @@ def main():
         # FASE 3 — Autenticazioni parallele dello stesso elettore (SA)        #
         # ------------------------------------------------------------------ #
         print("\n" + "-" * 70)
-        print(f"FASE 3 — {PARALLEL_AUTHS} autenticazioni simultanee dello stesso elettore")
+        print(f"FASE 3 — {PARALLEL_AUTHS} richieste di token simultanee dello stesso elettore (nonce diversi)")
         print("-" * 70)
         voter = base.VOTERS[1]
         print(f"  Elettore: {voter['username']} (non ancora autenticato)")
 
         def authenticate(i: int) -> dict:
-            r = requests.post(f"{SA_URL}/authenticate",
-                              json={"username": voter["username"], "password": voter["password"]},
-                              timeout=30, verify=sa_verify())
-            body = r.json()
-            nonce = json.loads(body["token"])["nonce"] if r.status_code == 200 else None
-            return {"richiesta": i, "http_status": r.status_code, "nonce": nonce}
+            # Ogni richiesta ha un proprio nonce: il SA non può distinguere "lo
+            # stesso token" da "un token nuovo" se non dal messaggio accecato.
+            r, signed_token, _ = request_token(voter["username"], voter["password"],
+                                               timeout=30, verify=sa_verify())
+            return {"richiesta": i, "http_status": r.status_code,
+                    "nonce": signed_token["nonce"] if signed_token else None}
 
         auth_results = fire_in_parallel(PARALLEL_AUTHS, authenticate)
         for res in auth_results:
-            print(f"    Richiesta {res['richiesta']}: HTTP {res['http_status']} — nonce {res['nonce']}")
+            print(f"    Richiesta {res['richiesta']}: HTTP {res['http_status']} — "
+                  f"{'token firmato, nonce ' + res['nonce'] if res['nonce'] else 'rifiutata'}")
 
-        nonces = {r["nonce"] for r in auth_results if r["http_status"] == 200}
-        all_ok = all(r["http_status"] == 200 for r in auth_results)
-        phase3_pass = all_ok and len(nonces) == 1
-        print(f"\n  Nonce distinti emessi: {len(nonces)}  (atteso: 1)")
+        signed = [r for r in auth_results if r["http_status"] == 200]
+        rejected_auth = [r for r in auth_results if r["http_status"] == 409]
+        nonces = {r["nonce"] for r in signed}
+        phase3_pass = len(signed) == 1 and len(rejected_auth) == PARALLEL_AUTHS - 1
+        print(f"\n  Token firmati: {len(signed)}  (atteso: 1)")
+        print(f"  Rifiutate 409: {len(rejected_auth)}  (attese: {PARALLEL_AUTHS - 1})")
         print(f"  {'[PASS]' if phase3_pass else '[FAIL]'} Fase 3")
 
         # ------------------------------------------------------------------ #
@@ -162,7 +168,7 @@ def main():
         print("RIEPILOGO")
         print("=" * 70)
         print(f"  Fase 2 — un solo voto accettato su {PARALLEL_VOTES} paralleli: {'PASS' if phase2_pass else 'FAIL'}")
-        print(f"  Fase 3 — un solo token per elettore con auth parallele:  {'PASS' if phase3_pass else 'FAIL'}")
+        print(f"  Fase 3 — un solo token firmato con richieste parallele:  {'PASS' if phase3_pass else 'FAIL'}")
         print(f"  Fase 4 — stato AE e Bulletin Board coerenti:             {'PASS' if phase4_pass else 'FAIL'}")
         if passed:
             print("\n  [SUCCESS] Controllo e marcatura del token sono atomici:")
@@ -188,7 +194,8 @@ def main():
                 "phase3_parallel_auth": {
                     "voter": voter["username"],
                     "requests": PARALLEL_AUTHS,
-                    "distinct_nonces": len(nonces),
+                    "signed_200": len(signed),
+                    "rejected_409": len(rejected_auth),
                     "passed": phase3_pass,
                 },
                 "phase4_state": {

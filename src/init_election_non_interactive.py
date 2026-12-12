@@ -49,9 +49,11 @@ def get_preconfigured_candidates():
 def main():
     # 1. Genera chiavi
     sa_sign_private, sa_sign_public = generate_rsa_keypair()
+    sa_token_private, sa_token_public = generate_rsa_keypair()
     ae_encrypt_private, ae_encrypt_public = generate_rsa_keypair()
     ae_sign_private, ae_sign_public = generate_rsa_keypair()
     save_keypair(sa_sign_private, sa_sign_public, "sa_sign")
+    save_keypair(sa_token_private, sa_token_public, "sa_token")
     # ae_encrypt: pubblichiamo solo la chiave pubblica; la chiave privata
     # resta disponibile solo nel file cifrato creato più avanti.
     os.makedirs("data/keys", exist_ok=True)
@@ -80,6 +82,7 @@ def main():
         "opening_time": opening_time,
         "closing_time": closing_time,
         "sa_sign_public": serialize_public_key(sa_sign_public),
+        "sa_token_public": serialize_public_key(sa_token_public),
         "ae_encrypt_public": serialize_public_key(ae_encrypt_public),
         "ae_sign_public": serialize_public_key(ae_sign_public),
         "escrow": escrow_public_info(trustee_shares)

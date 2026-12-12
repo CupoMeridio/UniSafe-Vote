@@ -102,18 +102,23 @@ def create_custom_candidates() -> List[str]:
 def main() -> None:
     print("FASE 1: INIZIALIZZAZIONE ELEZIONE")
 
-    # 1. Genera tre coppie di chiavi RSA-2048
+    # 1. Genera quattro coppie di chiavi RSA-2048
     print("\nGenerazione chiavi RSA...")
-    print("  Generazione 3 coppie di chiavi RSA-2048:")
-    print("   - Coppia per firma del Sistema di Autenticazione (SA)")
+    print("  Generazione 4 coppie di chiavi RSA-2048:")
+    print("   - Coppia per firma dei blocchi del Sistema di Autenticazione (SA)")
+    print("   - Coppia del SA dedicata alle firme cieche dei token di voto")
     print("   - Coppia per cifratura/decifratura dell'Autorita' Elettorale (AE)")
     print("   - Coppia per firma dell'Autorita' Elettorale (AE)")
     sa_sign_private, sa_sign_public = generate_rsa_keypair()
+    sa_token_private, sa_token_public = generate_rsa_keypair()
     ae_encrypt_private, ae_encrypt_public = generate_rsa_keypair()
     ae_sign_private, ae_sign_public = generate_rsa_keypair()
 
-    # Salva le chiavi in data/keys/
+    # Salva le chiavi in data/keys/. La chiave che firma alla cieca i token è
+    # distinta da quella che firma i blocchi: chi ottiene una firma cieca può
+    # farsi firmare qualunque messaggio (RFC 9474, sezione 6.1).
     save_keypair(sa_sign_private, sa_sign_public, "sa_sign")
+    save_keypair(sa_token_private, sa_token_public, "sa_token")
     # Per ae_encrypt pubblichiamo solo la chiave pubblica: la privata viene
     # salvata cifrata più avanti, così l'AE non la trova già disponibile in chiaro.
     os.makedirs("data/keys", exist_ok=True)
@@ -168,6 +173,7 @@ def main() -> None:
         "opening_time": opening_time,
         "closing_time": closing_time,
         "sa_sign_public": serialize_public_key(sa_sign_public),
+        "sa_token_public": serialize_public_key(sa_token_public),
         "ae_encrypt_public": serialize_public_key(ae_encrypt_public),
         "ae_sign_public": serialize_public_key(ae_sign_public),
         "escrow": escrow_public_info(trustee_shares)
@@ -204,13 +210,13 @@ def main() -> None:
     print("  Chiave AES divisa in 3 quote (Shamir, soglia 2) per gli scrutatori: data/keys/trustees/")
     print("  Impegni sulle quote pubblicati nel blocco init del Bulletin Board")
 
-    # I token NON vengono pre-generati in inizializzazione: ciascun token è
-    # rilasciato dal SA solo al momento dell'autenticazione dell'elettore
-    # (WP2 Fase 2), così che la finestra di validità decorra dal rilascio.
+    # I token NON vengono pre-generati in inizializzazione: li genera ciascun
+    # elettore e il SA ne firma uno solo, alla cieca, al momento
+    # dell'autenticazione (WP2 Fase 2).
 
     # Salva la lista elettori. Nella modalità "solo liste" rimane vuota:
-    # gli utenti potranno registrarsi successivamente tramite il SA, e il token
-    # verrà rilasciato solo durante la loro autenticazione (WP2 Fase 2).
+    # gli utenti potranno registrarsi successivamente tramite il SA, e la firma
+    # del token verrà rilasciata solo durante la loro autenticazione.
     with open("data/voters.json", "w", encoding="utf-8") as f:
         voters_to_save = []
         for v in voters:

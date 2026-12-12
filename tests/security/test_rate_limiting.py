@@ -37,7 +37,7 @@ sys.path.insert(0, os.path.join(PROJECT_ROOT, "tests"))
 
 from test_reporter import save_report
 from tls_config import SA_URL, sa_verify, ensure_tls_certs, admin_cert
-from common import clean_election_state
+from common import clean_election_state, new_token_request
 
 AUTH_URL = f"{SA_URL}/authenticate"
 # Per la misura dei tempi si usa l'IP: su Windows "localhost" viene risolto prima
@@ -84,8 +84,12 @@ def stop_sa(proc: subprocess.Popen) -> None:
     time.sleep(0.5)
 
 
+TOKEN_REQUEST = {}  # richiesta di token (messaggio accecato) creata dopo l'inizializzazione
+
+
 def auth(username: str, password: str, headers: dict = None, url: str = AUTH_URL) -> requests.Response:
-    return requests.post(url, json={"username": username, "password": password},
+    return requests.post(url, json={"username": username, "password": password,
+                                    "blinded_msg": TOKEN_REQUEST.get("blinded_msg")},
                          headers=headers or {}, timeout=10, verify=sa_verify())
 
 
@@ -99,6 +103,7 @@ def main():
     ensure_tls_certs()
     subprocess.run([sys.executable, os.path.join(SRC_DIR, "init_election_non_interactive.py")],
                    cwd=PROJECT_ROOT, check=True, stdout=subprocess.DEVNULL)
+    TOKEN_REQUEST.update(new_token_request())
 
     results = {}
     sa_proc = None

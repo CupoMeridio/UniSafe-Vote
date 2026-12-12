@@ -76,9 +76,11 @@ def create_test_election(election_id: str, voters: List[Dict], candidates: Optio
     clean_election_state()
 
     sa_sign_priv, sa_sign_pub = generate_rsa_keypair()
+    sa_token_priv, sa_token_pub = generate_rsa_keypair()
     ae_enc_priv, ae_enc_pub = generate_rsa_keypair()
     ae_sign_priv, ae_sign_pub = generate_rsa_keypair()
     save_keypair(sa_sign_priv, sa_sign_pub, "sa_sign", base_path=KEYS_DIR)
+    save_keypair(sa_token_priv, sa_token_pub, "sa_token", base_path=KEYS_DIR)
     save_keypair(ae_sign_priv, ae_sign_pub, "ae_sign", base_path=KEYS_DIR)
     with open(os.path.join(KEYS_DIR, "ae_encrypt_public.pem"), "w", encoding="utf-8") as f:
         f.write(serialize_public_key(ae_enc_pub))
@@ -92,6 +94,7 @@ def create_test_election(election_id: str, voters: List[Dict], candidates: Optio
         "closing_time": (datetime.now(UTC) + timedelta(minutes=opens_in_minutes)
                          + timedelta(hours=duration_hours)).isoformat(),
         "sa_sign_public": serialize_public_key(sa_sign_pub),
+        "sa_token_public": serialize_public_key(sa_token_pub),
         "ae_encrypt_public": serialize_public_key(ae_enc_pub),
         "ae_sign_public": serialize_public_key(ae_sign_pub),
         "escrow": escrow_public_info(shares),
@@ -178,6 +181,53 @@ def _cert(name: str):
     """Parametro verify per SA e AE: la CA dell'elezione (il nome è mantenuto per chiarezza)."""
     path = os.path.join(DATA_DIR, "tls", "ca_cert.pem")
     return path if os.path.exists(path) else True
+
+
+def election_token_key():
+    """Chiave pubblica del SA per i token e ID dell'elezione, letti dal blocco init."""
+    with open(BULLETIN_BOARD_PATH, "r", encoding="utf-8") as f:
+        init = json.load(f)[0]["data"]
+    return deserialize_public_key(init["sa_token_public"]), init["election_id"]
+
+
+def new_token_request() -> Dict:
+    """Genera un nuovo token da far firmare al SA (stato con nonce, messaggio accecato e segreti)."""
+    import vote_token
+    public_key, election_id = election_token_key()
+    return vote_token.prepare_request(public_key, election_id)
+
+
+def request_token(username: str, password: str, state: Optional[Dict] = None,
+                  sa_url: Optional[str] = None, verify=None, timeout: float = 30):
+    """
+    Si autentica presso il SA e ottiene il token di voto (firma cieca).
+
+    Args:
+        state: stato di una richiesta già fatta (da new_token_request); se
+            omesso ne viene creata una nuova. Ripresentare lo STESSO stato
+            restituisce la stessa firma, uno stato nuovo dopo la prima volta
+            è rifiutato dal SA con 409.
+
+    Returns:
+        tuple: (risposta HTTP, token o None se il SA non ha firmato, stato usato)
+    """
+    import requests
+    import vote_token
+    state = state or new_token_request()
+    r = requests.post(f"{sa_url or SA_URL}/authenticate",
+                      json={"username": username, "password": password, "blinded_msg": state["blinded_msg"]},
+                      timeout=timeout, verify=verify if verify is not None else _cert("sa"))
+    token = None
+    if r.status_code == 200:
+        public_key, _ = election_token_key()
+        token = vote_token.finish_request(public_key, state, r.json()["blind_signature"])
+    return r, token, state
+
+
+def fake_token() -> Dict:
+    """Token ben formato ma con firma inventata: l'AE deve rifiutarlo (401)."""
+    return {"election_id": "elezione_falsa", "nonce": os.urandom(16).hex(),
+            "prefix": os.urandom(32).hex(), "signature": os.urandom(256).hex()}
 
 
 def wait_server(url: str, timeout: float = 20) -> bool:

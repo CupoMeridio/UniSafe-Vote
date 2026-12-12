@@ -60,7 +60,7 @@ def compute_public_key_fingerprint(pem_str: str) -> str:
 import sys as _sys
 _sys.path.insert(0, os.path.join(PROJECT_ROOT, "tests"))
 from tls_config import AE_URL, SA_URL, ae_verify, sa_verify, ensure_tls_certs, admin_cert
-from common import create_test_election, close_payload, clean_election_state
+from common import create_test_election, close_payload, clean_election_state, request_token
 from common import get_pow_challenge, solve_pow as solve_pow_challenge, pow_fields
 
 BULLETIN_BOARD_PATH = os.path.join(DATA_DIR, "bulletin_board.json")
@@ -197,27 +197,26 @@ def load_bulletin_board():
 
 
 def get_valid_token():
-    """Ottieni un token valido autenticandosi al SA usando la password in chiaro."""
+    """
+    Ottiene un token valido autenticandosi al SA con la password in chiaro.
+
+    Il token è generato dal client e firmato alla cieca dal SA (src/vote_token.py).
+    """
     # La password in chiaro viene presa dalla costante VOTERS, non da voters.json
     # che contiene già l'hash PBKDF2 salvato dal setup.
     voter_plain = VOTERS[0]
     print(f"  Autenticazione elettore: {voter_plain['username']}")
-    response = requests.post(
-        f"{SA_URL}/authenticate",
-        json={"username": voter_plain["username"], "password": voter_plain["password"]},
-        timeout=5,
-        verify=sa_verify()
-    )
-    if response.status_code == 200:
-        data = response.json()
-        print("  Token ottenuto dal SA.")
-        return data["token"], data["signature"]
+    response, token, _ = request_token(voter_plain["username"], voter_plain["password"],
+                                       timeout=5, verify=sa_verify())
+    if token is not None:
+        print("  Token ottenuto dal SA (firma cieca).")
+        return token
 
     print(f"  [ERRORE] Autenticazione SA fallita: HTTP {response.status_code}")
     sys.exit(1)
 
 
-def create_vote_payload(token: str, token_signature: str, candidate_index: int = 0):
+def create_vote_payload(token: dict, candidate_index: int = 0):
     """
     Costruisce il payload completo per un voto:
     - cifra il voto e il seed con RSA-OAEP
@@ -247,7 +246,6 @@ def create_vote_payload(token: str, token_signature: str, candidate_index: int =
         "enc_vote": enc_vote_hex,
         "enc_seed": enc_seed_hex,
         "token": token,
-        "token_signature": token_signature,
         **pow_fields(enc_vote_hex),
     }
 
@@ -268,13 +266,11 @@ def main():
         print("\n" + "-" * 70)
         print("FASE 1 — Autenticazione e ottenimento token")
         print("-" * 70)
-        token, token_signature = get_valid_token()
-        token_obj = json.loads(token)
+        token = get_valid_token()
         print(f"\n  Token ottenuto (contenuto):")
-        print(f"    election_id: {token_obj.get('election_id')}")
-        print(f"    nonce:       {token_obj.get('nonce')}")
-        print(f"    expires_at:  {token_obj.get('expires_at')}")
-        print(f"  Firma SA (prime 64 hex): {token_signature[:64]}...")
+        print(f"    election_id: {token.get('election_id')}")
+        print(f"    nonce:       {token.get('nonce')}  (scelto dall'elettore, mai visto dal SA)")
+        print(f"  Firma cieca SA (prime 64 hex): {token['signature'][:64]}...")
 
         # ------------------------------------------------------------------ #
         # FASE 2 — Primo voto (legittimo)                                     #
@@ -282,7 +278,7 @@ def main():
         print("\n" + "-" * 70)
         print("FASE 2 — Primo voto (legittimo, candidato 0 — Lista A)")
         print("-" * 70)
-        payload1 = create_vote_payload(token, token_signature, candidate_index=0)
+        payload1 = create_vote_payload(token, candidate_index=0)
         print(f"  enc_vote (prime 60 hex): {payload1['enc_vote'][:60]}...")
         print(f"  pow_nonce:               {payload1['pow_nonce']}")
         print(f"  Invio voto 1...")
@@ -297,8 +293,8 @@ def main():
         print("FASE 3 — Secondo voto con lo STESSO token (candidato 1 — Lista B)")
         print("-" * 70)
         print("  L'attaccante riutilizza il token già consumato per votare di nuovo.")
-        print(f"  Nonce del token (già marcato come usato dall'AE): {token_obj.get('nonce')}")
-        payload2 = create_vote_payload(token, token_signature, candidate_index=1)
+        print(f"  Nonce del token (già marcato come usato dall'AE): {token.get('nonce')}")
+        payload2 = create_vote_payload(token, candidate_index=1)
         print(f"  enc_vote (prime 60 hex): {payload2['enc_vote'][:60]}...")
         print(f"  pow_nonce:               {payload2['pow_nonce']}")
         print(f"  Invio voto 2...")
@@ -332,8 +328,7 @@ def main():
             test_name="Double Voting / Token Replay Attack",
             outcome="PASS" if passed else "FAIL",
             details={
-                "token_nonce": token_obj.get("nonce"),
-                "token_expires_at": token_obj.get("expires_at"),
+                "token_nonce": token.get("nonce"),
                 "first_vote": {
                     "candidate_index": 0,
                     "http_status": response1.status_code,

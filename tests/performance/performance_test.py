@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(PROJECT_ROOT, "tests"))
 from crypto.keys import generate_rsa_keypair, serialize_public_key
 from crypto.rsa_oaep import encrypt, decrypt
 from crypto.rsa_pss import sign, verify
+from crypto import blind_rsa
 from crypto.merkle import MerkleTree, verify_proof, leaf_hash as merkle_leaf_hash
 
 # Configurazione
@@ -92,6 +93,28 @@ def test_crypto_performance():
             verify(pub_key, payload_to_sign, signature)
             ver_times.append((time.perf_counter() - start) * 1000)
         print(f"Verifica Firma RSA-PSS (Client/Observer): {sum(ver_times)/NUM_ITERATIONS:.2f} ms (media)")
+
+        # 6. Firma cieca del token (RFC 9474): accecamento e finalizzazione a
+        #    carico del client, firma del SA, verifica dell'AE e dell'Observer
+        token_msg = b'{"election_id":"ele","nonce":"' + os.urandom(16).hex().encode() + b'"}'
+        blind_t, bsign_t, final_t, bver_t = [], [], [], []
+        for _ in range(NUM_ITERATIONS):
+            start = time.perf_counter()
+            prefix, blinded, inv = blind_rsa.blind(pub_key, token_msg)
+            blind_t.append((time.perf_counter() - start) * 1000)
+            start = time.perf_counter()
+            blind_sig = blind_rsa.blind_sign(priv_key, blinded)
+            bsign_t.append((time.perf_counter() - start) * 1000)
+            start = time.perf_counter()
+            token_sig = blind_rsa.finalize(pub_key, prefix, token_msg, blind_sig, inv)
+            final_t.append((time.perf_counter() - start) * 1000)
+            start = time.perf_counter()
+            blind_rsa.verify(pub_key, prefix, token_msg, token_sig)
+            bver_t.append((time.perf_counter() - start) * 1000)
+        print(f"Firma cieca - accecamento (Client):       {sum(blind_t)/NUM_ITERATIONS:.2f} ms (media)")
+        print(f"Firma cieca - firma del messaggio (SA):   {sum(bsign_t)/NUM_ITERATIONS:.2f} ms (media)")
+        print(f"Firma cieca - finalizzazione (Client):    {sum(final_t)/NUM_ITERATIONS:.2f} ms (media)")
+        print(f"Firma cieca - verifica del token (AE):    {sum(bver_t)/NUM_ITERATIONS:.2f} ms (media)")
 
 
 def test_pow_performance():
@@ -201,24 +224,27 @@ def test_payload_sizes():
     print("4. DIMENSIONE DEI MESSAGGI SCAMBIATI (In Rete)")
     print("=" * 70)
 
-    # Simula un token
+    # Simula il token firmato alla cieca: il client invia al SA il solo messaggio
+    # accecato e riceve la firma cieca; all'AE presenta nonce, prefisso e firma.
+    signature = os.urandom(256).hex()
     token = {
         "election_id": "ele_12345",
         "nonce": os.urandom(16).hex(),
-        "issued_at": "2025-01-01T10:00:00+00:00",
-        "expires_at": "2025-01-01T10:30:00+00:00"
+        "prefix": os.urandom(32).hex(),
+        "signature": signature,
     }
-    signature = os.urandom(256).hex()
-    
-    auth_response = {"token": json.dumps(token), "signature": signature}
-    print(f"Risposta Autenticazione (Token + Firma): {measure_size(auth_response)} byte")
+
+    auth_request = {"username": "vitto.posti", "password": "password123",
+                    "blinded_msg": os.urandom(256).hex()}
+    print(f"Richiesta Autenticazione (credenziali + messaggio accecato): {measure_size(auth_request)} byte")
+    auth_response = {"blind_signature": signature}
+    print(f"Risposta Autenticazione (firma cieca): {measure_size(auth_response)} byte")
 
     # Simula un payload di voto
     vote_payload = {
         "enc_vote": os.urandom(256).hex(),
         "enc_seed": os.urandom(256).hex(),
-        "token": json.dumps(token),
-        "token_signature": signature,
+        "token": token,
         "pow_nonce": "0000000000000abc"
     }
     print(f"Richiesta Voto (Scheda cifrata + PoW + Token): {measure_size(vote_payload)} byte")
@@ -259,15 +285,18 @@ def test_network_latency_and_flow():
         try:
             # 1. Autenticazione
             start_auth = time.perf_counter()
+            # Il SA firma un messaggio accecato: se ne invia uno qualunque della
+            # lunghezza del modulo (256 byte; la firma ottenuta non verrà usata per votare).
             auth_resp = requests.post(f"{SA_URL}/authenticate", json={
                 "username": "vitto.posti",
-                "password": "password123"
+                "password": "password123",
+                "blinded_msg": "00" + os.urandom(255).hex()
             }, timeout=5, verify=_verify_for(SA_URL))
             auth_time = (time.perf_counter() - start_auth)*1000
             
             if auth_resp.status_code == 200:
                 print(f"Autenticazione (SA): {auth_time:.2f} ms")
-                print("  (Nota: Se hai già ricevuto un token, la seconda autenticazione potrebbe dare errore)")
+                print("  (Nota: il SA firma un solo token per elettore: da una seconda prova, con un messaggio diverso, risponde 409)")
             else:
                 print(f"Autenticazione fallita (status {auth_resp.status_code})")
                 

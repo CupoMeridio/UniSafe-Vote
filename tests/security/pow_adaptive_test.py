@@ -69,7 +69,7 @@ from cryptography.hazmat.primitives import serialization
 import sys as _sys
 _sys.path.insert(0, os.path.join(PROJECT_ROOT, "tests"))
 from tls_config import AE_URL, ae_verify, ensure_tls_certs, admin_cert
-from common import create_test_election, close_payload, clean_election_state
+from common import create_test_election, close_payload, clean_election_state, fake_token
 from common import get_pow_challenge, solve_pow as solve_pow_challenge, pow_fields
 
 POW_MIN_DIFFICULTY  = 4
@@ -200,8 +200,7 @@ def send_invalid_request(_: int) -> dict:
     payload = {
         "enc_vote":        os.urandom(256).hex(),
         "enc_seed":        os.urandom(256).hex(),
-        "token":           '{"nonce":"deadbeef","expires_at":"2100-01-01T00:00:00+00:00"}',
-        "token_signature": os.urandom(256).hex(),
+        "token":           fake_token(),
         "pow_nonce":       "0000000000000000",  # nonce fisso, non risolve nulla
     }
     try:
@@ -231,8 +230,7 @@ def send_valid_pow_request(req_id: int) -> dict:
     payload = {
         "enc_vote":        enc_vote_hex,
         "enc_seed":        os.urandom(256).hex(),
-        "token":           '{"nonce":"deadbeef","expires_at":"2100-01-01T00:00:00+00:00"}',
-        "token_signature": os.urandom(256).hex(),   # firma invalida → rifiutato al passo 2
+        "token":           fake_token(),   # firma invalida → rifiutato al passo 2
         "pow_challenge":   challenge,
         "pow_nonce":       pow_nonce,
     }

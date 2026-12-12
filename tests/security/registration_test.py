@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.join(PROJECT_ROOT, "tests"))
 from test_reporter import save_report
 from tls_config import SA_URL, AE_URL, sa_verify, ae_verify, ensure_tls_certs
 from common import (create_test_election, clean_election_state, start_servers, stop_servers,
-                    pow_fields, DATA_DIR)
+                    pow_fields, request_token, DATA_DIR)
 from crypto.keys import deserialize_public_key
 from crypto.rsa_oaep import encrypt
 
@@ -115,19 +115,16 @@ def main():
         print("\n" + "-" * 80)
         print("FASE 4 — L'elettore registrato si autentica e vota")
         print("-" * 80)
-        r = requests.post(f"{SA_URL}/authenticate",
-                          json={"username": NEW_VOTER["username"], "password": NEW_VOTER["password"]},
-                          timeout=15, verify=sa_verify())
+        r, token, _ = request_token(NEW_VOTER["username"], NEW_VOTER["password"], timeout=15, verify=sa_verify())
         print(f"  Autenticazione → HTTP {r.status_code}")
         vote_status = None
         if r.status_code == 200:
-            token, signature = r.json()["token"], r.json()["signature"]
             pk = deserialize_public_key(init_data["ae_encrypt_public"])
             seed = os.urandom(32)
             enc_vote = encrypt(pk, (0).to_bytes(1, "big"), seed=seed).hex()
             vote = requests.post(f"{AE_URL}/vote", json={
                 "enc_vote": enc_vote, "enc_seed": encrypt(pk, seed).hex(), "token": token,
-                "token_signature": signature, **pow_fields(enc_vote)}, timeout=30, verify=ae_verify())
+                **pow_fields(enc_vote)}, timeout=30, verify=ae_verify())
             vote_status = vote.status_code
             print(f"  Voto per {init_data['candidates'][0]} → HTTP {vote_status}"
                   f"{'  (ricevuta firmata, leaf_index ' + str(vote.json().get('leaf_index')) + ')' if vote_status == 200 else ''}")

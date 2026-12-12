@@ -1,71 +1,50 @@
 """
-Test per Token Hoarding & Expired Token Exploitation (Use-it-or-Lose-it Policy).
+Test Token Hoarding e firma cieca del token.
 
-Verifica tre proprietà del sistema:
-1. Il SA non emette un secondo token distinto allo stesso elettore.
-2. L'AE rifiuta token con firma valida ma scaduti (expires_at nel passato).
-3. Un token valido viene accettato normalmente per il voto.
+Il token di voto è generato dall'elettore e firmato alla cieca dal SA
+(src/vote_token.py, RFC 9474): il SA firma senza vedere il nonce, e l'AE accetta
+solo token con la firma del SA su una chiave DEDICATA ai token.
+
+Il test verifica quattro proprietà:
+  1. Un elettore ottiene al più un token. Ripresentando lo STESSO messaggio
+     accecato il SA restituisce la stessa firma (recupero a risposta persa);
+     un messaggio diverso, cioè un secondo token, è rifiutato con 409.
+  2. L'AE rifiuta i token non autentici (401): firmato con la chiave con cui il
+     SA firma i blocchi del registro (la chiave dei token è separata), con il
+     nonce modificato dopo la firma, oppure per un'altra elezione.
+  3. Un token valido porta a un voto accettato, con ricevuta firmata.
+  4. Il SA non può collegare un token a un'identità: dopo il voto, né il nonce
+     né la firma pubblicati compaiono nello stato del SA, che conosce solo il
+     messaggio accecato e la firma cieca di ogni elettore.
 """
 
 import os
 import sys
 import json
-import time
-import hashlib
-import subprocess
 import requests
-from datetime import datetime, timedelta, UTC
 
 # ---------------------------------------------------------------------------
-# Path setup — il test gira da qualsiasi directory
+# Path setup: il test gira da qualsiasi directory
 # ---------------------------------------------------------------------------
 PROJECT_ROOT  = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SRC_DIR       = os.path.join(PROJECT_ROOT, "src")
 DATA_DIR      = os.path.join(PROJECT_ROOT, "data")
-KEYS_DIR      = os.path.join(DATA_DIR, "keys")
 TESTS_SEC_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SRC_DIR)
 sys.path.insert(0, TESTS_SEC_DIR)
+sys.path.insert(0, os.path.join(PROJECT_ROOT, "tests"))
 
 from test_reporter import save_report
-
-from crypto.keys import (generate_rsa_keypair, save_keypair, serialize_public_key,
-                          deserialize_public_key,
-                          load_public_key, load_private_key)
+from tls_config import AE_URL, ae_verify, sa_verify, ensure_tls_certs
+from common import (create_test_election, clean_election_state, start_servers, stop_servers,
+                    request_token, new_token_request, election_token_key, pow_fields)
+from crypto import blind_rsa
+from crypto.keys import deserialize_public_key, load_private_key
 from crypto.rsa_oaep import encrypt
-from crypto.rsa_pss import sign, verify
-from crypto.password import hash_password
-from cryptography.hazmat.primitives import serialization
-
-
-# ---------------------------------------------------------------------------
-# compute_public_key_fingerprint inline (evita import da client)
-# ---------------------------------------------------------------------------
-
-def compute_public_key_fingerprint(pem_str: str) -> str:
-    """Calcola l'impronta SHA-256 DER di una chiave pubblica RSA."""
-    # Si converte la chiave PEM in formato DER e se ne calcola l'hash SHA-256.
-    pubkey = deserialize_public_key(pem_str)
-    pubkey_bytes = pubkey.public_bytes(
-        encoding=serialization.Encoding.DER,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo
-    )
-    return hashlib.sha256(pubkey_bytes).hexdigest()
-
-
-# ---------------------------------------------------------------------------
-# Configurazione
-# ---------------------------------------------------------------------------
-import sys as _sys
-_sys.path.insert(0, os.path.join(PROJECT_ROOT, "tests"))
-from tls_config import SA_URL, AE_URL, sa_verify, ae_verify, ensure_tls_certs, admin_cert
-from common import create_test_election, close_payload, clean_election_state
-from common import get_pow_challenge, solve_pow as solve_pow_challenge, pow_fields
+import vote_token
 
 BULLETIN_BOARD_PATH = os.path.join(DATA_DIR, "bulletin_board.json")
 VOTERS_PATH         = os.path.join(DATA_DIR, "voters.json")
-
-SERVER_STARTUP_SEC = 15  # Aumentato a 15s per overhead inizializzazione TLS
 
 VOTERS = [
     {"id": "v001", "email": "v.postiglione7@studenti.unisa.it",
@@ -77,377 +56,186 @@ VOTERS = [
 ]
 CANDIDATES = ["Lista A", "Lista B", "Lista C"]
 
-sa_process = None
-ae_process = None
-EXPIRED_VOTER_NONCE = "e" * 32  # nonce del token già scaduto di VOTERS[2] (TEST 4)
 
-
-# ---------------------------------------------------------------------------
-# Setup / Teardown
-# ---------------------------------------------------------------------------
-
-def _wait_server(url: str, name: str, timeout: int = SERVER_STARTUP_SEC) -> bool:
-    """Attende che il server risponda sull'endpoint /status entro il timeout."""
-    _cert = ae_verify() if "5002" in url else sa_verify()
-    for _ in range(timeout * 2):
-        try:
-            if requests.get(f"{url}/status", timeout=0.5, verify=_cert).status_code == 200:
-                return True
-        except Exception:
-            pass
-        time.sleep(0.5)
-    print(f"  [ERRORE] {name} non risponde dopo {timeout}s.")
-    return False
-
-
-def setup():
-    """Inizializza l'elezione da zero e avvia SA e AE come sottoprocessi."""
-    global sa_process, ae_process
-
-    print("\n[SETUP] Inizializzazione elezione...")
-
-    # Si creano le directory e si elimina ogni stato residuo
-    # di esecuzioni precedenti per garantire riproducibilità.
-    os.makedirs(DATA_DIR, exist_ok=True)
-    os.makedirs(KEYS_DIR, exist_ok=True)
-
-    # Genera i certificati TLS self-signed se non presenti (necessari per HTTPS).
-    ensure_tls_certs()
-
-    # Elezione di test creata dal modulo condiviso: stesso schema di
-    # init_election.py, chiave di decifratura protetta solo dall'escrow
-    # Shamir (nessuna copia in chiaro su disco).
-    init_data = create_test_election("token_hoarding_test", VOTERS, CANDIDATES)
-
-    # Per il TEST 4 l'elettore VOTERS[2] risulta essersi autenticato più di
-    # 30 minuti fa senza votare: il suo token è già scaduto all'avvio del SA.
-    with open(VOTERS_PATH, "r", encoding="utf-8") as f:
-        stored = json.load(f)
-    stored[2]["token"] = {
-        "election_id": "token_hoarding_test",
-        "nonce": EXPIRED_VOTER_NONCE,
-        "issued_at": (datetime.now(UTC) - timedelta(hours=1)).isoformat(),
-        "expires_at": (datetime.now(UTC) - timedelta(minutes=30)).isoformat(),
-    }
-    with open(VOTERS_PATH, "w", encoding="utf-8") as f:
-        json.dump(stored, f, indent=2)
-
-    # Si avvia il SA e si attende che risponda su /status.
-    sa_process = subprocess.Popen(
-        [sys.executable, os.path.join(SRC_DIR, "sa.py")],
-        cwd=PROJECT_ROOT,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    print(f"[SETUP] SA avviato (PID {sa_process.pid}), attendo...", end=" ", flush=True)
-    assert _wait_server(SA_URL, "SA"), "SA non risponde."
-    print("OK")
-
-    # Si avvia l'AE e si attende che risponda su /status.
-    ae_process = subprocess.Popen(
-        [sys.executable, os.path.join(SRC_DIR, "ae.py")],
-        cwd=PROJECT_ROOT,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    print(f"[SETUP] AE avviata (PID {ae_process.pid}), attendo...", end=" ", flush=True)
-    assert _wait_server(AE_URL, "AE"), "AE non risponde."
-    print("OK")
-
-
-def teardown():
-    """Invia il segnale di shutdown a SA e AE e termina i processi, poi pulisce i file di stato."""
-    global sa_process, ae_process
-    print("\n[TEARDOWN] Chiusura server...")
-    for url, proc, name in [(SA_URL, sa_process, "SA"), (AE_URL, ae_process, "AE")]:
-        try:
-            requests.post(f"{url}/shutdown", cert=admin_cert(), timeout=1,
-                          verify=(ae_verify() if "5002" in url else sa_verify()))
-        except Exception:
-            pass
-        if proc:
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-        print(f"[TEARDOWN] {name} terminato.")
-    # Pulizia dei file di stato lasciati dal test.
-    for fname in ["bulletin_board.json", "voters.json", "ae_state.json", "pins.json"]:
-        p = os.path.join(DATA_DIR, fname)
-        if os.path.exists(p):
-            os.remove(p)
-    clean_election_state()  # rimuove anche le quote in data/keys/trustees/
-    print("[TEARDOWN] File di stato rimossi.")
-
-
-# ---------------------------------------------------------------------------
-# Logica di test
-# ---------------------------------------------------------------------------
-
-def validate_pins(bulletin_board):
-    """Verifica che le chiavi AE del Bulletin Board corrispondano ai pin trusted."""
-    with open(os.path.join(DATA_DIR, "pins.json"), "r", encoding="utf-8") as f:
-        pins = json.load(f)
-
-    init_data = bulletin_board[0]["data"]
-
-    # Si rimuove il prefisso "sha256:" per confrontare solo il valore hex.
-    def normalize_pin(pin_value):
-        return pin_value[7:] if pin_value.startswith("sha256:") else pin_value
-
-    assert normalize_pin(pins["ae_encrypt_public"]) == compute_public_key_fingerprint(init_data["ae_encrypt_public"])
-    assert normalize_pin(pins["ae_sign_public"]) == compute_public_key_fingerprint(init_data["ae_sign_public"])
-    print("    Pin trusted AE verificati con successo!")
-
-
-def create_vote_payload(token: str, token_signature: str, ae_pubkey) -> dict:
-    """
-    Costruisce il payload completo per un voto:
-    - cifra il voto e il seed con RSA-OAEP
-    - calcola la PoW alla difficoltà corrente
-    """
-    # Si genera un seed casuale di 32 byte come randomness di padding OAEP.
+def create_vote_payload(token: dict, ae_pubkey) -> dict:
+    """Payload completo di un voto: cifratura RSA-OAEP, Proof of Work sulla challenge dell'AE."""
     seed = os.urandom(32)
-    vote_byte = b"\x00"  # Voto per il primo candidato (indice 0)
-    # Si cifra il voto con il seed esplicito (cifratura deterministica).
-    enc_vote_bytes = encrypt(ae_pubkey, vote_byte, seed=seed)
-    # Si cifra il seed separatamente per abilitare la verifica universale.
-    enc_seed_bytes = encrypt(ae_pubkey, seed)
-    enc_vote_hex = enc_vote_bytes.hex()
-    enc_seed_hex = enc_seed_bytes.hex()
-    # Si risolve la PoW sulla challenge emessa dall'AE.
-    return {
-        "enc_vote": enc_vote_hex,
-        "enc_seed": enc_seed_hex,
-        "token": token,
-        "token_signature": token_signature,
-        **pow_fields(enc_vote_hex),
-    }
+    enc_vote_hex = encrypt(ae_pubkey, b"\x00", seed=seed).hex()
+    return {"enc_vote": enc_vote_hex, "enc_seed": encrypt(ae_pubkey, seed).hex(),
+            "token": token, **pow_fields(enc_vote_hex)}
+
+
+def send_vote(token: dict, ae_pubkey) -> requests.Response:
+    return requests.post(f"{AE_URL}/vote", json=create_vote_payload(token, ae_pubkey),
+                         timeout=30, verify=ae_verify())
+
+
+def forge_token(signing_private, signing_public, election_id: str) -> dict:
+    """
+    Costruisce un token con firma cieca CORRETTA ma prodotta con una chiave diversa
+    da quella dei token (o per un'altra elezione): è ciò che farebbe un attaccante
+    che ha ottenuto una firma dal SA su una chiave o un messaggio sbagliati.
+    """
+    state = vote_token.prepare_request(signing_public, election_id)
+    blind_signature = blind_rsa.blind_sign(signing_private, bytes.fromhex(state["blinded_msg"]))
+    return vote_token.finish_request(signing_public, state, blind_signature.hex())
 
 
 def main():
-    global sa_process, ae_process
     print("=" * 80)
-    print("  TEST TOKEN HOARDING & EXPIRED TOKEN EXPLOITATION")
-    print("  (Use-it-or-Lose-it Policy)")
+    print("  TEST TOKEN HOARDING E FIRMA CIECA DEL TOKEN")
     print("=" * 80)
+    procs = {}
     try:
-        setup()
-
-        # Caricamento chiavi e dati
-        with open(BULLETIN_BOARD_PATH, "r", encoding="utf-8") as f:
-            bb = json.load(f)
-        validate_pins(bb)
-        ae_pubkey  = deserialize_public_key(bb[0]["data"]["ae_encrypt_public"])
-        sa_privkey = load_private_key("sa_sign")
-        election_id = bb[0]["data"]["election_id"]
-
-        with open(VOTERS_PATH, "r", encoding="utf-8") as f:
-            voters = json.load(f)
-        test_voter          = voters[0]
-        test_voter_password = VOTERS[0]["password"]
-
-        print(f"\n  Elettore di test: {test_voter['username']}  (id: {test_voter['id']})")
-        print(f"  Elezione:         {election_id}")
+        print("\n[SETUP] Inizializzazione elezione e avvio dei server...")
+        ensure_tls_certs()
+        init_data = create_test_election("token_hoarding_test", VOTERS, CANDIDATES)
+        procs = start_servers()
+        ae_pubkey = deserialize_public_key(init_data["ae_encrypt_public"])
+        election_id = init_data["election_id"]
+        sa_token_public, _ = election_token_key()
+        voter, other_voter = VOTERS[0], VOTERS[1]
+        print(f"  Elettore di test: {voter['username']}   Elezione: {election_id}")
 
         # ------------------------------------------------------------------ #
-        # TEST 1 — Token Hoarding: il SA non emette una seconda credenziale   #
+        # TEST 1 - Un elettore, un token                                       #
         # ------------------------------------------------------------------ #
         print("\n" + "-" * 80)
-        print("TEST 1 — Token Hoarding (il SA non può rilasciare due token distinti)")
+        print("TEST 1 - Token hoarding: un elettore ottiene una sola firma")
         print("-" * 80)
+        r1, token1, state1 = request_token(voter["username"], voter["password"], verify=sa_verify())
+        assert r1.status_code == 200, "Prima richiesta di token fallita!"
+        print(f"  Richiesta 1 (nonce scelto dall'elettore): HTTP {r1.status_code}, nonce {token1['nonce']}")
 
-        print("\n  Prima autenticazione...")
-        r1 = requests.post(f"{SA_URL}/authenticate",
-                           json={"username": test_voter["username"],
-                                 "password": test_voter_password},
-                           verify=sa_verify())
-        assert r1.status_code == 200, "Prima autenticazione fallita!"
-        token1     = r1.json()["token"]
-        signature1 = r1.json()["signature"]
-        token1_obj = json.loads(token1)
+        # Stesso messaggio accecato: la risposta del SA va persa e l'elettore riprova.
+        r2, token2, _ = request_token(voter["username"], voter["password"], state=state1, verify=sa_verify())
+        recovered = r2.status_code == 200 and token2 == token1
+        print(f"  Richiesta 2 (STESSO messaggio accecato):  HTTP {r2.status_code}, "
+              f"token identico: {'sì' if recovered else 'no'}")
 
-        print(f"  HTTP {r1.status_code} — token ricevuto:")
-        print(f"    nonce:      {token1_obj['nonce']}")
-        print(f"    issued_at:  {token1_obj['issued_at']}")
-        print(f"    expires_at: {token1_obj['expires_at']}")
-        print(f"  Firma SA (prime 48 hex): {signature1[:48]}...")
-
-        print("\n  Seconda autenticazione con le stesse credenziali...")
-        r2 = requests.post(f"{SA_URL}/authenticate",
-                           json={"username": test_voter["username"],
-                                 "password": test_voter_password},
-                           verify=sa_verify())
-        assert r2.status_code == 200, "Seconda autenticazione fallita!"
-        token2     = r2.json()["token"]
-        token2_obj = json.loads(token2)
-
-        print(f"  HTTP {r2.status_code} — token ricevuto:")
-        print(f"    nonce:      {token2_obj['nonce']}")
-        print(f"    issued_at:  {token2_obj['issued_at']}")
-        print(f"    expires_at: {token2_obj['expires_at']}")
-
-        tokens_identical = (token1 == token2)
-        print(f"\n  Nonce token 1:  {token1_obj['nonce']}")
-        print(f"  Nonce token 2:  {token2_obj['nonce']}")
-        print(f"  Token identici: {'✓ sì — stesso nonce, stessa finestra temporale' if tokens_identical else '✗ no — SA ha emesso una nuova credenziale!'}")
-
-        assert tokens_identical, "SA ha emesso due token distinti!"
-        print("\n  [PASS] TEST 1: il SA restituisce sempre lo stesso token.")
-        print("  Un attaccante non può accumulare più credenziali di voto.")
+        # Messaggio diverso: l'elettore vorrebbe un secondo token.
+        r3, token3, _ = request_token(voter["username"], voter["password"], verify=sa_verify())
+        refused = r3.status_code == 409 and token3 is None
+        print(f"  Richiesta 3 (NUOVO nonce, secondo token): HTTP {r3.status_code} - {r3.json().get('error')}")
+        test1_pass = recovered and refused
+        print(f"\n  {'[PASS]' if test1_pass else '[FAIL]'} TEST 1: un solo token per elettore, recuperabile ma non duplicabile.")
 
         # ------------------------------------------------------------------ #
-        # TEST 2 — Token scaduto con firma valida                             #
+        # TEST 2 - Token non autentici                                         #
         # ------------------------------------------------------------------ #
         print("\n" + "-" * 80)
-        print("TEST 2 — Token scaduto (firma RSA-PSS valida, expires_at nel passato)")
+        print("TEST 2 - Token non autentici rifiutati dall'AE (401)")
         print("-" * 80)
+        sa_sign_private = load_private_key("sa_sign")
+        sa_sign_public = sa_sign_private.public_key()
+        sa_token_private = load_private_key("sa_token")
 
-        expired_nonce = os.urandom(16).hex()
-        issued_at_exp  = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
-        expires_at_exp = (datetime.now(UTC) - timedelta(minutes=31)).isoformat()
-
-        expired_token_obj = {
-            "election_id": election_id,
-            "nonce":       expired_nonce,
-            "issued_at":   issued_at_exp,
-            "expires_at":  expires_at_exp,
+        forgeries = {
+            "firmato con la chiave dei blocchi (non quella dei token)":
+                forge_token(sa_sign_private, sa_sign_public, election_id),
+            "nonce modificato dopo la firma":
+                {**token1, "nonce": os.urandom(16).hex()},
+            "firma valida ma per un'altra elezione":
+                forge_token(sa_token_private, sa_token_public, "un_altra_elezione"),
+            "prefisso alterato":
+                {**token1, "prefix": os.urandom(32).hex()},
         }
-        expired_token_str = json.dumps(expired_token_obj, sort_keys=True)
-        expired_sig       = sign(sa_privkey, expired_token_str.encode()).hex()
-
-        print(f"\n  Token costruito dall'attaccante:")
-        print(f"    nonce:      {expired_nonce}")
-        print(f"    issued_at:  {issued_at_exp}  (1 ora fa)")
-        print(f"    expires_at: {expires_at_exp}  (scaduto 31 minuti fa)")
-        print(f"  Firma SA sul token scaduto (prime 48 hex): {expired_sig[:48]}...")
-        print(f"  (La firma è crittograficamente valida — è firmata con la chiave SA reale)")
-
-        expired_payload = create_vote_payload(expired_token_str, expired_sig, ae_pubkey)
-        print(f"\n  Invio voto con token scaduto all'AE...")
-        expired_resp = requests.post(f"{AE_URL}/vote", json=expired_payload, verify=ae_verify())
-
-        print(f"\n  Risposta AE — HTTP {expired_resp.status_code}:")
-        print(f"  {json.dumps(expired_resp.json(), indent=4, ensure_ascii=False)}")
-
-        assert expired_resp.status_code == 401, "AE non ha bloccato il token scaduto!"
-        assert "Token scaduto" in expired_resp.json().get("error", "")
-        print("\n  [PASS] TEST 2: l'AE ha rifiutato il token nonostante la firma valida.")
-        print("  La scadenza temporale è verificata indipendentemente dalla firma.")
+        forgery_results = {}
+        for label, forged in forgeries.items():
+            resp = send_vote(forged, ae_pubkey)
+            forgery_results[label] = resp.status_code
+            print(f"  {label:<58} → HTTP {resp.status_code} - {resp.json().get('error')}")
+        test2_pass = all(code == 401 for code in forgery_results.values())
+        print(f"\n  {'[PASS]' if test2_pass else '[FAIL]'} TEST 2: solo una firma del SA, con la chiave dei token, "
+              f"sul messaggio dell'elezione è accettata.")
 
         # ------------------------------------------------------------------ #
-        # TEST 3 — Voto legittimo accettato normalmente                       #
+        # TEST 3 - Voto legittimo                                              #
         # ------------------------------------------------------------------ #
         print("\n" + "-" * 80)
-        print("TEST 3 — Voto legittimo con token valido")
+        print("TEST 3 - Voto legittimo con token valido, poi replay")
         print("-" * 80)
-
-        print(f"\n  Token valido (nonce: {token1_obj['nonce']})")
-        print(f"  expires_at: {token1_obj['expires_at']}")
-        valid_payload = create_vote_payload(token1, signature1, ae_pubkey)
-        print(f"  enc_vote (prime 60 hex): {valid_payload['enc_vote'][:60]}...")
-        print(f"  pow_nonce: {valid_payload['pow_nonce']}")
-        print(f"\n  Invio voto all'AE...")
-        valid_resp = requests.post(f"{AE_URL}/vote", json=valid_payload, verify=ae_verify())
-
-        print(f"\n  Risposta AE — HTTP {valid_resp.status_code}:")
-        print(f"  {json.dumps(valid_resp.json(), indent=4, ensure_ascii=False)}")
-
-        assert valid_resp.status_code == 200, "Voto valido rifiutato!"
+        valid_resp = send_vote(token1, ae_pubkey)
         receipt = valid_resp.json()
-        print(f"\n  Ricevuta:")
-        print(f"    leaf_index:   {receipt.get('leaf_index')}")
-        print(f"    merkle_proof: {len(receipt.get('merkle_proof', []))} nodi")
-        print(f"    ae_signature (prime 48 hex): {receipt.get('ae_signature', '')[:48]}...")
-        print("\n  [PASS] TEST 3: voto legittimo accettato e ricevuta firmata dall'AE.")
+        print(f"  Voto con il token valido: HTTP {valid_resp.status_code}, leaf_index {receipt.get('leaf_index')}")
+        replay_resp = send_vote(token1, ae_pubkey)
+        print(f"  Replay dello stesso token: HTTP {replay_resp.status_code} - {replay_resp.json().get('error')}")
+        test3_pass = valid_resp.status_code == 200 and replay_resp.status_code == 409
+        print(f"\n  {'[PASS]' if test3_pass else '[FAIL]'} TEST 3: voto accettato una volta, replay rifiutato.")
 
         # ------------------------------------------------------------------ #
-        # TEST 4 — Rinnovo del token scaduto con lo STESSO nonce              #
+        # TEST 4 - Il SA non collega token e identità                          #
         # ------------------------------------------------------------------ #
         print("\n" + "-" * 80)
-        print("TEST 4 — Token scaduto senza aver votato: rinnovo con lo stesso nonce")
+        print("TEST 4 - Cosa sa il SA: il token pubblicato non è collegabile all'elettore")
         print("-" * 80)
-        late_voter = VOTERS[2]
-        print(f"  {late_voter['username']} si era autenticato 1 ora fa (token scaduto da 30 minuti, nonce {EXPIRED_VOTER_NONCE[:12]}...)")
-        r_renew = requests.post(f"{SA_URL}/authenticate",
-                                json={"username": late_voter["username"], "password": late_voter["password"]},
-                                verify=sa_verify())
-        renewed_token = r_renew.json()["token"]
-        renewed_obj = json.loads(renewed_token)
-        same_nonce = renewed_obj["nonce"] == EXPIRED_VOTER_NONCE
-        not_expired = datetime.fromisoformat(renewed_obj["expires_at"]) > datetime.now(UTC)
-        print(f"  Token restituito: nonce {renewed_obj['nonce'][:12]}... (stesso: {same_nonce}), "
-              f"scadenza {renewed_obj['expires_at']} (valido: {not_expired})")
-        r_first = requests.post(f"{AE_URL}/vote", json=create_vote_payload(renewed_token, r_renew.json()["signature"], ae_pubkey),
-                                verify=ae_verify())
-        print(f"  Voto con il token rinnovato:                    HTTP {r_first.status_code}")
-        r_again = requests.post(f"{SA_URL}/authenticate",
-                                json={"username": late_voter["username"], "password": late_voter["password"]},
-                                verify=sa_verify())
-        r_second = requests.post(f"{AE_URL}/vote", json=create_vote_payload(r_again.json()["token"], r_again.json()["signature"], ae_pubkey),
-                                 verify=ae_verify())
-        print(f"  Secondo voto dopo una nuova autenticazione:      HTTP {r_second.status_code} — {r_second.json().get('error')}")
-        test4_pass = same_nonce and not_expired and r_first.status_code == 200 and r_second.status_code == 409
-        print(f"\n  {'[PASS]' if test4_pass else '[FAIL]'} TEST 4: l'elettore ritardatario può votare una sola volta.")
+        # Un secondo elettore ottiene il token ma non vota: il SA ne conosce
+        # messaggio accecato e firma cieca esattamente come per il primo.
+        _, token_other, _ = request_token(other_voter["username"], other_voter["password"], verify=sa_verify())
+        with open(VOTERS_PATH, "r", encoding="utf-8") as f:
+            sa_state = f.read()  # tutto ciò che il SA conosce degli elettori
+        with open(BULLETIN_BOARD_PATH, "r", encoding="utf-8") as f:
+            published = [b["data"]["token"] for b in json.load(f) if b["type"] == "vote"]
+        with open(VOTERS_PATH, "r", encoding="utf-8") as f:
+            sa_records = {v["username"]: v.get("blind_issuance") for v in json.load(f)}
 
-        # ------------------------------------------------------------------ #
-        # Riepilogo                                                           #
-        # ------------------------------------------------------------------ #
+        published_token = published[0]
+        nonce_known = published_token["nonce"] in sa_state
+        signature_known = published_token["signature"] in sa_state
+        sa_view = sa_records[voter["username"]]
+        signature_is_blind_one = published_token["signature"] == sa_view["blind_signature"]
+        sa_cannot_match = {u: (r["blinded_msg"] in published_token.values()) for u, r in sa_records.items() if r}
+        print(f"  Token pubblicato accanto alla scheda: nonce {published_token['nonce'][:16]}..., "
+              f"firma {published_token['signature'][:16]}...")
+        print(f"  Il nonce compare nello stato del SA?               {'SÌ' if nonce_known else 'no'}")
+        print(f"  La firma pubblicata compare nello stato del SA?    {'SÌ' if signature_known else 'no'}")
+        print(f"  Firma pubblicata = firma cieca rilasciata dal SA?  {'SÌ' if signature_is_blind_one else 'no'}")
+        print(f"  Elettori con un token firmato dal SA: {sum(1 for r in sa_records.values() if r)} "
+              f"(il SA non sa quale sia quello pubblicato)")
+        test4_pass = not nonce_known and not signature_known and not signature_is_blind_one \
+            and not any(sa_cannot_match.values())
+        print(f"\n  {'[PASS]' if test4_pass else '[FAIL]'} TEST 4: il SA non può collegare la scheda a un'identità.")
+
+        passed = all([test1_pass, test2_pass, test3_pass, test4_pass])
         print("\n" + "=" * 80)
         print("RIEPILOGO")
         print("=" * 80)
-        print(f"  TEST 1 — Token Hoarding:     [PASS]  stesso nonce ({token1_obj['nonce'][:16]}...)")
-        print(f"  TEST 2 — Token scaduto:      [PASS]  HTTP 401 — {expired_resp.json().get('error')}")
-        print(f"  TEST 3 — Voto legittimo:     [PASS]  HTTP 200 — leaf_index {receipt.get('leaf_index')}")
-        print(f"  TEST 4 — Rinnovo token:      [{'PASS' if test4_pass else 'FAIL'}]  stesso nonce, "
-              f"voto {r_first.status_code}, secondo voto {r_second.status_code}")
-        print("\n  La politica use-it-or-lose-it è rispettata:")
-        print("  · un elettore ottiene al massimo un token per elezione;")
-        print("  · il token ha una finestra temporale di 30 minuti;")
-        print("  · fuori finestra, anche una firma valida viene rifiutata.")
+        print(f"  TEST 1 - Un elettore, un token:            [{'PASS' if test1_pass else 'FAIL'}]")
+        print(f"  TEST 2 - Token non autentici rifiutati:    [{'PASS' if test2_pass else 'FAIL'}]")
+        print(f"  TEST 3 - Voto legittimo, replay rifiutato: [{'PASS' if test3_pass else 'FAIL'}]")
+        print(f"  TEST 4 - Il SA non collega token e voto:   [{'PASS' if test4_pass else 'FAIL'}]")
         print("=" * 80)
 
         save_report(
             test_id="token_hoarding",
-            test_name="Token Hoarding & Expired Token Exploitation (Use-it-or-Lose-it Policy)",
-            # I test 1-3 interrompono l'esecuzione con assert se falliscono.
-            outcome="PASS" if test4_pass else "FAIL",
+            test_name="Token Hoarding e firma cieca del token",
+            outcome="PASS" if passed else "FAIL",
             details={
-                "voter": test_voter["username"],
-                "test1_hoarding": {
-                    "token1_nonce":      token1_obj["nonce"],
-                    "token2_nonce":      token2_obj["nonce"],
-                    "tokens_identical":  tokens_identical,
-                    "passed":            True,
+                "voter": voter["username"],
+                "test1_one_token_per_voter": {
+                    "same_blinded_message_returns_same_token": recovered,
+                    "second_token_http_status": r3.status_code,
+                    "passed": test1_pass,
                 },
-                "test2_expired_token": {
-                    "expired_nonce":     expired_nonce,
-                    "issued_at":         issued_at_exp,
-                    "expires_at":        expires_at_exp,
-                    "signature_valid":   True,
-                    "http_status":       expired_resp.status_code,
-                    "error_message":     expired_resp.json().get("error"),
-                    "passed":            expired_resp.status_code == 401,
-                },
+                "test2_forged_tokens": {"results_http_status": forgery_results, "passed": test2_pass},
                 "test3_valid_vote": {
-                    "token_nonce":       token1_obj["nonce"],
-                    "http_status":       valid_resp.status_code,
-                    "leaf_index":        receipt.get("leaf_index"),
-                    "merkle_proof_nodes": len(receipt.get("merkle_proof", [])),
-                    "passed":            valid_resp.status_code == 200,
+                    "http_status": valid_resp.status_code,
+                    "leaf_index": receipt.get("leaf_index"),
+                    "replay_http_status": replay_resp.status_code,
+                    "passed": test3_pass,
                 },
-                "test4_expired_token_renewal": {
-                    "same_nonce":            same_nonce,
-                    "renewed_not_expired":   not_expired,
-                    "vote_http_status":      r_first.status_code,
-                    "second_vote_http_status": r_second.status_code,
-                    "passed":                test4_pass,
+                "test4_sa_cannot_link": {
+                    "nonce_in_sa_state": nonce_known,
+                    "signature_in_sa_state": signature_known,
+                    "published_signature_equals_blind_signature": signature_is_blind_one,
+                    "passed": test4_pass,
                 },
             },
         )
-
     finally:
-        teardown()
+        print("\n[TEARDOWN] Spegnimento dei server e pulizia...")
+        stop_servers(procs)
+        clean_election_state()
 
 
 if __name__ == "__main__":

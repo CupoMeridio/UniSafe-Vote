@@ -7,7 +7,7 @@ Questo server gestisce le operazioni legate alla raccolta e allo scrutinio dei v
 Funzionalità principali:
 1. Ricezione dei voti cifrati dai client
 2. Verifica della Proof of Work (anti-spam)
-3. Verifica e validità dei token di autenticazione
+3. Verifica dei token di voto firmati alla cieca dal SA (e pubblicazione accanto alla scheda)
 4. Salvataggio dei voti nel Bulletin Board (append-only)
 5. Costruzione del Merkle Tree per l'integrità dei dati
 6. Emissione di ricevute firmate per ogni voto
@@ -39,6 +39,7 @@ from crypto.rsa_pss import sign, verify
 from crypto.merkle import MerkleTree
 from admin_auth import require_admin
 from tls_context import server_ssl_context, tls_available
+from vote_token import verify_token
 from bb_chain import link_to_previous
 
 
@@ -59,7 +60,8 @@ pow_lock = threading.Lock()  # Protegge timestamp per IP e challenge usate della
 ae_encrypt_private: Optional[RSAPrivateKey] = None  # Chiave privata per decifrare i voti (caricata solo a urne chiuse)
 ae_sign_private: Optional[RSAPrivateKey] = None  # Chiave privata per firmare blocchi e ricevute
 ae_sign_public: Optional[RSAPublicKey] = None  # Chiave pubblica per verificare le firme
-sa_sign_public: Optional[RSAPublicKey] = None  # Chiave pubblica del SA per verificare i token
+sa_token_public: Optional[RSAPublicKey] = None  # Chiave pubblica del SA per verificare i token (firma cieca)
+election_id: str = ""  # ID dell'elezione (dal blocco init): è nel messaggio firmato dal SA
 ae_encrypt_public: Optional[RSAPublicKey] = None  # Chiave pubblica di cifratura (per validare le schede)
 bulletin_board_path: str = "data/bulletin_board.json"  # Percorso del Bulletin Board
 ae_state_path: str = "data/ae_state.json"  # Percorso dello stato privato AE
@@ -157,10 +159,9 @@ def load_ae_state() -> None:
     Carica lo stato privato AE necessario a impedire voti multipli.
 
     Lo stato contiene esclusivamente i nonce dei token già usati: sono
-    identificatori opachi, privi di qualsiasi riferimento all'identità
-    dell'elettore. Non viene pubblicato sul Bulletin Board, dove compaiono
-    solo i dati necessari alla verifica universale (scheda cifrata, seed
-    cifrato, timestamp).
+    scelti dall'elettore e il SA non li ha mai visti, quindi non hanno alcun
+    riferimento all'identità. Gli stessi nonce sono pubblicati anche sul
+    Bulletin Board, accanto alla scheda, per la verifica universale.
     """
     global used_tokens
     if not os.path.exists(ae_state_path):
@@ -185,9 +186,9 @@ def load_initial_data() -> None:
     """
     Carica i dati iniziali del server:
     - Chiavi di firma dell'AE
-    - Chiave pubblica del SA (per verificare i token)
+    - Chiave pubblica del SA per le firme cieche (per verificare i token)
     """
-    global ae_encrypt_private, ae_sign_private, ae_sign_public, sa_sign_public, ae_encrypt_public
+    global ae_encrypt_private, ae_sign_private, ae_sign_public, sa_token_public, ae_encrypt_public, election_id
     global opening_time, closing_time, merkle_tree, urn_open
     print("[AE] Caricamento dati iniziali...")
 
@@ -198,8 +199,8 @@ def load_initial_data() -> None:
     # Carica la chiave pubblica del SA e la finestra temporale dal Bulletin Board
     with open(bulletin_board_path, "r", encoding="utf-8") as f:
         bb = json.load(f)
-        sa_sign_public_pem = bb[0]["data"]["sa_sign_public"]
-        sa_sign_public = deserialize_public_key(sa_sign_public_pem)
+        sa_token_public = deserialize_public_key(bb[0]["data"]["sa_token_public"])
+        election_id = bb[0]["data"]["election_id"]
         ae_encrypt_public = deserialize_public_key(bb[0]["data"]["ae_encrypt_public"])
         opening_time = datetime.fromisoformat(bb[0]["data"]["opening_time"])
         closing_time = datetime.fromisoformat(bb[0]["data"]["closing_time"])
@@ -347,8 +348,9 @@ def vote():
     {
         "enc_vote": "abc123...",  // Voto cifrato RSA-OAEP (esadecimale)
         "enc_seed": "def456...",  // Seed cifrato RSA-OAEP (esadecimale)
-        "token": "{...}",         // Token di autenticazione firmato dal SA
-        "token_signature": "789...", // Firma del token (esadecimale)
+        "token": {                // Token firmato alla cieca dal SA (src/vote_token.py)
+            "election_id": "...", "nonce": "...", "prefix": "...", "signature": "..."
+        },
         "pow_challenge": "...",   // Challenge ottenuta da GET /pow_challenge
         "pow_nonce": "0123..."    // Nonce della Proof of Work (esadecimale)
     }
@@ -379,7 +381,6 @@ def vote():
         enc_vote = req_data.get('enc_vote')
         enc_seed = req_data.get('enc_seed')
         token = req_data.get('token')
-        token_signature = req_data.get('token_signature')
         pow_nonce = req_data.get('pow_nonce')
         pow_challenge_hex = req_data.get('pow_challenge')
         client_ip = request.remote_addr
@@ -398,19 +399,14 @@ def vote():
         # PoW valida: registra la richiesta per l'adattamento della difficoltà
         record_valid_pow(client_ip)
 
-        # 2. Verifica la firma del token con la chiave pubblica del SA
-        token_bytes = token.encode('utf-8')
-        token_signature_bytes = bytes.fromhex(token_signature)
-        if not verify(sa_sign_public, token_bytes, token_signature_bytes):
-            print(f"[AE] {datetime.now().isoformat()} - Firma token invalida")
-            return jsonify({"error": "Firma token invalida"}), 401
-
-        # 3. Verifica che il token non sia scaduto
-        token_obj = json.loads(token)
-        expires_at = datetime.fromisoformat(token_obj['expires_at'])
-        if datetime.now(UTC) > expires_at:
-            print(f"[AE] {datetime.now().isoformat()} - Token scaduto")
-            return jsonify({"error": "Token scaduto"}), 401
+        # 2. Verifica la firma cieca del SA sul token. Il token è generato
+        # dall'elettore e firmato alla cieca: la sola chiave pubblica del SA
+        # basta a stabilire che un elettore autorizzato lo ha ottenuto. Non
+        # scade: la validità è la finestra dell'elezione (3b), perché una firma
+        # cieca non può portare con sé una scadenza decisa dal SA.
+        if not verify_token(sa_token_public, election_id, token):
+            print(f"[AE] {datetime.now().isoformat()} - Token non valido")
+            return jsonify({"error": "Token non valido"}), 401
 
         # 3b. Verifica che il voto cada nella finestra temporale dell'elezione
         now = datetime.now(UTC)
@@ -428,11 +424,12 @@ def vote():
             return jsonify({"error": "Scheda cifrata malformata"}), 400
 
         # 4. Verifica che il token non sia già stato usato. L'unicità si basa
-        # esclusivamente sul nonce opaco del token: poiché il SA rilascia al più
-        # un token per elettore (controllo di unicità lato SA), un nonce non
+        # esclusivamente sul nonce del token: poiché il SA firma al più un
+        # messaggio per elettore (controllo di unicità lato SA), un nonce non
         # ancora usato corrisponde a un elettore che non ha ancora votato. L'AE
-        # non conosce alcun identificatore dell'elettore, preservando l'anonimato.
-        token_identifier = token_obj['nonce']
+        # non conosce alcun identificatore dell'elettore, e il SA non ha mai
+        # visto il nonce: nessuno dei due può collegare scheda e identità.
+        token_identifier = token['nonce']
 
         # Sezione critica: controllo di unicità del token, inserimento nel
         # Merkle Tree, scrittura del Bulletin Board e marcatura del token devono
@@ -449,11 +446,16 @@ def vote():
 
             # 5. Tutte le verifiche sono andate a buon fine:
             # aggiungi il voto al Merkle Tree e al Bulletin Board.
-            # Il Bulletin Board resta pseudoanonimo: non pubblica il nonce del token,
-            # che rimane solo nello stato privato AE.
+            # Il token (nonce, prefisso e firma del SA) è pubblicato accanto
+            # alla scheda: chiunque può verificare che ogni scheda abbia un
+            # token firmato dal SA e mai riusato, quindi l'AE da sola non può
+            # aggiungere schede. Il nonce non rivela l'elettore perché il SA,
+            # firmandolo alla cieca, non l'ha mai visto.
             vote_record = {
                 "enc_vote": enc_vote,
                 "enc_seed": enc_seed,
+                "token": {"nonce": token["nonce"], "prefix": token["prefix"],
+                          "signature": token["signature"]},
                 "timestamp": datetime.now(UTC).isoformat()
             }
 
@@ -463,8 +465,8 @@ def vote():
             record_bytes = json.dumps(vote_record, sort_keys=True).encode('utf-8')
             leaf_index = merkle_tree.add_leaf(record_bytes)
 
-            # Marca il token come usato per evitare riutilizzi. Il nonce è un
-            # identificatore opaco e non viene pubblicato sul Bulletin Board.
+            # Marca il token come usato per evitare riutilizzi (il nonce è anche
+            # pubblico nel record appena scritto).
             used_tokens.add(token_identifier)
             save_ae_state()
 

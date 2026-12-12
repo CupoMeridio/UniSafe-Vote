@@ -38,7 +38,7 @@ import hashlib
 import sys as _sys
 _sys.path.insert(0, os.path.join(PROJECT_ROOT, "tests"))
 from tls_config import AE_URL, ae_verify, ensure_tls_certs, admin_cert
-from common import create_test_election, close_payload, clean_election_state
+from common import create_test_election, close_payload, clean_election_state, fake_token
 
 AE_VOTE_URL = f"{AE_URL}/vote"
 NUM_REQUESTS = 500
@@ -165,8 +165,7 @@ def attack_request(request_id: int) -> dict:
     payload = {
         "enc_vote": generate_random_hex(256),
         "enc_seed": generate_random_hex(256),
-        "token": json.dumps({"nonce": generate_random_hex(16), "expires_at": "2100-01-01T00:00:00+00:00"}),
-        "token_signature": generate_random_hex(256),
+        "token": fake_token(),
         "pow_nonce": "0000000000000000"  # PoW deliberatamente sbagliata
     }
 

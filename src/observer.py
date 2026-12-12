@@ -15,6 +15,7 @@ Le verifiche effettuate sono:
 6. Verifica delle Merkle Proof per ogni singolo voto
 7. Riconciliazione tra token emessi e schede
 8. Catena di hash (prev_hash) e firma di ogni blocco del Bulletin Board
+9. Token firmato alla cieca dal SA per ogni scheda, con nonce distinti
 
 Tutto questo è possibile grazie al fatto che il Bulletin Board è un
 registro append-only, pubblico e firmato digitalmente.
@@ -34,6 +35,39 @@ from crypto.rsa_pss import verify
 from crypto.rsa_oaep import encrypt, verify_raw_decryption, oaep_decode, is_valid_ciphertext, modulus_length
 from crypto.merkle import MerkleTree, verify_proof, leaf_hash as merkle_leaf_hash
 from bb_chain import find_chain_break, block_hash
+from vote_token import verify_token
+
+
+def check_vote_tokens(bb: List[Dict], init_data: Dict) -> tuple:
+    """
+    Verifica il token pubblicato accanto a ogni scheda.
+
+    L'AE pubblica per ciascuna scheda il token con cui è stata autorizzata
+    (nonce, prefisso, firma cieca del SA). Poiché il SA ha firmato il nonce senza
+    vederlo, il nonce non rivela l'elettore, ma prova che un elettore autorizzato
+    ha ottenuto la firma: l'AE da sola non può quindi aggiungere schede. Il nonce
+    deve essere unico: un token non può autorizzare due schede.
+
+    Returns:
+        (numero di schede, indici delle schede senza un token valido,
+        indici delle schede con un nonce già comparso)
+    """
+    sa_token_public = deserialize_public_key(init_data["sa_token_public"])
+    election_id = init_data["election_id"]
+    vote_blocks = [block for block in bb if block["type"] == "vote"]
+    invalid_tokens = []
+    duplicated_nonces = []
+    nonces_seen = set()
+    for i, vote_block in enumerate(vote_blocks):
+        published = vote_block["data"].get("token")
+        token = {"election_id": election_id, **published} if isinstance(published, dict) else None
+        if not verify_token(sa_token_public, election_id, token):
+            invalid_tokens.append(i)
+            continue
+        if token["nonce"] in nonces_seen:
+            duplicated_nonces.append(i)
+        nonces_seen.add(token["nonce"])
+    return len(vote_blocks), invalid_tokens, duplicated_nonces
 
 
 def main() -> None:
@@ -323,6 +357,24 @@ def main() -> None:
                   f"prev_hash non corrisponde al blocco precedente.")
         if bad_signatures:
             print(f"   Firme non valide nei blocchi: {bad_signatures}")
+
+    # 9. Token di OGNI scheda. L'AE pubblica accanto a ciascuna scheda il token
+    #    con cui è stata autorizzata (nonce, prefisso, firma cieca del SA).
+    #    Poiché il SA ha firmato il nonce senza vederlo, il nonce non rivela
+    #    l'elettore, ma prova che un elettore autorizzato ha ottenuto la firma:
+    #    l'AE da sola non può quindi aggiungere schede. Il nonce deve essere
+    #    unico: un token non può autorizzare due schede.
+    print("\n9. Verifica dei token firmati dal SA per ogni scheda... ", end="")
+    n_votes, invalid_tokens, duplicated_nonces = check_vote_tokens(bb, init_data)
+    if not invalid_tokens and not duplicated_nonces:
+        print(f"OK ({n_votes} schede, ciascuna con un token valido e un nonce distinto)")
+    else:
+        print("FAIL")
+        all_passed = False
+        if invalid_tokens:
+            print(f"   Schede senza un token valido del SA (indici): {invalid_tokens}")
+        if duplicated_nonces:
+            print(f"   Schede con un nonce già usato (indici): {duplicated_nonces}")
 
     print("\n=== RISULTATO FINALE ===")
     if all_passed:

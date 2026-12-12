@@ -4,16 +4,20 @@ Sistema di Autenticazione (SA) - Server Flask.
 
 Questo server gestisce due operazioni principali:
 1. Registrazione di nuovi elettori (con validazione email @studenti.unisa.it o @unisa.it)
-2. Autenticazione degli elettori e emissione di token firmati
+2. Autenticazione degli elettori e firma CIECA dei token di voto
 
 Il SA è separato dall'Autorità Elettorale (AE) per garantire che non
 ci siano correlazioni tra l'identità dell'elettore e il suo voto.
 
 Funzionamento:
-- Durante l'inizializzazione, carica la propria chiave privata per firmare i token
+- Durante l'inizializzazione, carica la chiave per le firme cieche dei token
+  (sa_token) e quella con cui firma i blocchi del registro (sa_sign): sono
+  distinte perché chi ottiene una firma cieca può farsi firmare qualunque
+  messaggio (RFC 9474, sezione 6.1)
 - Carica la lista degli elettori da data/voters.json
-- Verifica le credenziali e, se valide, emette un token firmato RSA-PSS
-- Esegue il controllo di unicità: rilascia al più un token per elettore per
+- Verifica le credenziali e, se valide, firma alla cieca il messaggio accecato
+  inviato dall'elettore: il SA non vede mai il nonce del token (src/vote_token.py)
+- Esegue il controllo di unicità: firma al più un token per elettore per
   elezione, registrando internamente l'avvenuto rilascio (WP2 Fase 2)
 """
 
@@ -29,6 +33,7 @@ import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from crypto import blind_rsa
 from crypto.keys import load_private_key
 from crypto.rsa_pss import sign
 from crypto.password import hash_password, verify_password
@@ -43,13 +48,13 @@ app.config['MAX_CONTENT_LENGTH'] = 1 * 1024 * 1024  # Limita le richieste a 1 MB
 # client del pannello, verificato con TLS mutuo (vedi admin_auth.py).
 
 # Stato interno del server (in memoria)
-issued_tokens: Set[str] = set()  # ID elettori a cui è già stato rilasciato un token
-sa_sign_private: Optional[RSAPrivateKey] = None  # Chiave privata del SA per firmare i token
+issued_tokens: Set[str] = set()  # ID elettori a cui è già stata rilasciata la firma del token
+sa_sign_private: Optional[RSAPrivateKey] = None  # Chiave privata del SA per firmare i blocchi del registro
+sa_token_private: Optional[RSAPrivateKey] = None  # Chiave privata dedicata alle firme cieche dei token
 voters_list: List[Dict[str, str]] = []  # Lista degli elettori (caricata da voters.json)
 election_id: str = ""  # ID dell'elezione (caricato dal Bulletin Board)
 closing_time: Optional[datetime] = None  # Chiusura delle urne (dal blocco init)
 reconciled: bool = False  # True dopo /reconcile: elezione conclusa, registrazioni chiuse
-TOKEN_VALIDITY_MINUTES: int = 30  # Finestra di validità breve del token
 
 # Rate Limiting configuration
 RATE_LIMIT_WINDOW_SECONDS = 60  # 1 minute window
@@ -93,15 +98,16 @@ rate_limit_lock = threading.Lock()
 def load_initial_data() -> None:
     """
     Carica i dati iniziali del server:
-    - Chiave privata per la firma dei token
+    - Chiavi private del SA: firma dei blocchi e firma cieca dei token
     - Lista degli elettori da voters.json
     - ID dell'elezione dal Bulletin Board
     """
-    global sa_sign_private, voters_list, election_id, closing_time, reconciled
+    global sa_sign_private, sa_token_private, voters_list, election_id, closing_time, reconciled
     print("[SA] Caricamento dati iniziali...")
 
-    # Carica la chiave privata del SA
+    # Carica le chiavi private del SA
     sa_sign_private = load_private_key("sa_sign")
+    sa_token_private = load_private_key("sa_token")
 
     # Carica la lista degli elettori registrati
     with open("data/voters.json", "r", encoding="utf-8") as f:
@@ -114,12 +120,12 @@ def load_initial_data() -> None:
         closing_time = datetime.fromisoformat(bb[0]["data"]["closing_time"])
         reconciled = any(block.get("type") == "reconciliation_sa" for block in bb)
 
-    # Ricostruisce l'elenco degli elettori a cui è già stato rilasciato un token
-    # (persistito in voters.json) per far rispettare il controllo di unicità anche
-    # dopo un riavvio del SA. I token NON vengono pre-generati: sono creati solo
-    # al momento dell'autenticazione (WP2 Fase 2).
+    # Ricostruisce l'elenco degli elettori a cui è già stata firmata una richiesta
+    # di token (persistito in voters.json) per far rispettare il controllo di
+    # unicità anche dopo un riavvio del SA. I token NON esistono prima
+    # dell'autenticazione: li genera l'elettore e il SA ne firma uno solo.
     for voter in voters_list:
-        if isinstance(voter.get("token"), dict):
+        if isinstance(voter.get("blind_issuance"), dict):
             issued_tokens.add(voter["id"])
 
     print("[SA] Pronto sulla porta 5001")
@@ -129,27 +135,6 @@ def save_voters_list() -> None:
     """Salva la lista elettori aggiornata su data/voters.json."""
     with open("data/voters.json", "w", encoding="utf-8") as f:
         json.dump(voters_list, f, indent=2, ensure_ascii=False)
-
-
-def create_token_for_voter() -> Dict[str, str]:
-    """
-    Crea il token crittografico da rilasciare all'elettore.
-
-    Il token è un identificatore opaco: contiene solo l'ID elezione, un nonce
-    casuale non predicibile e la finestra di validità. NON contiene alcun
-    riferimento all'identità dell'elettore (nemmeno in forma di hash), così che
-    l'AE non possa correlare la scheda all'identità (WP1 §2.2, WP2 Fase 2).
-    """
-    nonce = os.urandom(16).hex()
-    issued_at = datetime.now(UTC).isoformat()
-    expires_at = (datetime.now(UTC) + timedelta(minutes=TOKEN_VALIDITY_MINUTES)).isoformat()
-
-    return {
-        "election_id": election_id,
-        "nonce": nonce,
-        "issued_at": issued_at,
-        "expires_at": expires_at
-    }
 
 
 def is_valid_unisa_email(email: str) -> bool:
@@ -382,21 +367,27 @@ def register():
 @app.route('/authenticate', methods=['POST'])
 def authenticate():
     """
-    Endpoint per l'autenticazione e l'emissione del token di voto.
+    Endpoint per l'autenticazione e la firma cieca del token di voto.
 
     Richiesta (JSON):
     {
         "username": "nomeutente",
-        "password": "password123"
+        "password": "password123",
+        "blinded_msg": "abc123..." // messaggio accecato dall'elettore (esadecimale)
     }
 
     Risposta (200 OK):
     {
-        "token": "{...}", // Token JSON in formato stringa
-        "signature": "abc123..." // Firma RSA-PSS del token (esadecimale)
+        "blind_signature": "def456..." // firma cieca del SA (esadecimale)
     }
 
-    Risposte di errore (401, 409, 429):
+    Il SA firma `blinded_msg` senza poterne leggere il contenuto: il nonce del
+    token resta noto solo all'elettore. A ogni elettore è firmato un solo messaggio
+    accecato; ripresentando lo STESSO messaggio (ad esempio perché la risposta è
+    andata persa) si riceve la stessa firma, mentre un messaggio diverso è
+    rifiutato con 409.
+
+    Risposte di errore (400, 401, 403, 409, 429):
     {
         "error": "Messaggio di errore"
     }
@@ -441,49 +432,45 @@ def authenticate():
 
         reset_failed_logins(username)
 
-        # 2. Controllo di unicità e rilascio del token (WP2 Fase 2).
-        # Se all'elettore non è ancora stato rilasciato alcun token, ne viene
-        # creato uno nuovo e registrato l'avvenuto rilascio. Se un token esiste
-        # già, viene restituito quello: il SA non rilascia mai una seconda
-        # credenziale distinta (un elettore = un token), ma consente all'elettore
-        # di recuperare la propria credenziale per la verifica della ricevuta.
-        # Un token scaduto viene RINNOVATO mantenendo lo STESSO nonce: cambia
-        # solo la finestra di validità. Il nonce è ciò su cui l'AE impone
-        # l'unicità del voto, quindi il rinnovo non crea una seconda
-        # credenziale: se l'elettore aveva già votato, il token rinnovato viene
-        # rifiutato con 409. Così chi si è autenticato senza votare entro la
-        # finestra non resta escluso dall'elezione, e la breve validità del
-        # token continua a limitare l'utilità di un token intercettato.
-        # Sezione critica: il controllo "token già rilasciato?" e il rilascio
-        # devono essere atomici. Senza lock, due autenticazioni concorrenti
-        # dello stesso elettore vedrebbero entrambe token assente e
-        # otterrebbero due token distinti, entrambi validi presso l'AE.
+        # 2. Il messaggio accecato deve essere un valore esadecimale della
+        #    lunghezza del modulo RSA; il SA non può verificarne altro.
+        blinded_hex = req_data.get("blinded_msg")
+        try:
+            blinded_msg = bytes.fromhex(blinded_hex)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Messaggio accecato mancante o non valido"}), 400
+
+        # 3. Firma cieca del token (WP2 Fase 2). Un elettore = una firma: il SA
+        # memorizza il messaggio accecato e la firma rilasciata, e li restituisce
+        # se lo stesso messaggio viene ripresentato (recupero a risposta persa). Un
+        # messaggio diverso significherebbe un secondo token e viene rifiutato.
+        # Il SA non conosce il nonce, quindi non può collegare questa firma al
+        # token che l'elettore presenterà all'AE.
+        # Sezione critica: controllo "firma già rilasciata?" e rilascio devono
+        # essere atomici. Senza lock, due autenticazioni concorrenti dello stesso
+        # elettore con messaggi diversi otterrebbero due firme, cioè due voti.
         with state_lock:
-            token = voter.get("token")
-            if not isinstance(token, dict):
-                token = create_token_for_voter()
-                voter["token"] = token
+            issuance = voter.get("blind_issuance")
+            if isinstance(issuance, dict):
+                if issuance["blinded_msg"] != blinded_msg.hex():
+                    print(f"[SA] {datetime.now().isoformat()} - Seconda richiesta di token con messaggio diverso per voter_id: {voter['id']}")
+                    return jsonify({"error": "Token già rilasciato a questo elettore"}), 409
+                blind_signature_hex = issuance["blind_signature"]
+            else:
+                if reconciled:
+                    return jsonify({"error": "Emissione dei token chiusa"}), 403
+                try:
+                    blind_signature_hex = blind_rsa.blind_sign(sa_token_private, blinded_msg).hex()
+                except ValueError:
+                    return jsonify({"error": "Messaggio accecato mancante o non valido"}), 400
+                voter["blind_issuance"] = {"blinded_msg": blinded_msg.hex(),
+                                           "blind_signature": blind_signature_hex}
                 issued_tokens.add(voter["id"])
                 save_voters_list()
-            elif datetime.now(UTC) > datetime.fromisoformat(token["expires_at"]):
-                renewed = create_token_for_voter()
-                renewed["nonce"] = token["nonce"]  # stesso nonce: nessuna nuova credenziale
-                token = renewed
-                voter["token"] = token
-                save_voters_list()
-                print(f"[SA] {datetime.now().isoformat()} - Token scaduto rinnovato (stesso nonce) per voter_id: {voter['id']}")
 
-        # 3. Firma il token con la chiave privata del SA
-        token_json_str = json.dumps(token, sort_keys=True)
-        token_json_bytes = token_json_str.encode('utf-8')
-        signature = sign(sa_sign_private, token_json_bytes)
+        print(f"[SA] {datetime.now().isoformat()} - Firma cieca restituita per voter_id: {voter['id']} (username: {username})")
 
-        print(f"[SA] {datetime.now().isoformat()} - Token restituito per voter_id: {voter['id']} (username: {username})")
-
-        return jsonify({
-            "token": token_json_str,
-            "signature": signature.hex()
-        }), 200
+        return jsonify({"blind_signature": blind_signature_hex}), 200
 
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         print(f"[SA] Errore di validazione (400): {str(e)}")
@@ -547,8 +534,8 @@ def print_server_banner() -> None:
     print("  SISTEMA DI AUTENTICAZIONE (SA)")
     print("=" * 70)
     print("Questo terminale ospita il server SA sulla porta 5001.")
-    print("Ruolo: registrare gli elettori, autenticarli e rilasciare/recuperare")
-    print("il token firmato usato successivamente per votare presso l'AE.")
+    print("Ruolo: registrare gli elettori, autenticarli e firmare alla cieca il")
+    print("token che useranno per votare presso l'AE (il SA non ne vede il contenuto).")
     print("\nIn questo terminale vengono visualizzati:")
     print("- il caricamento dei dati iniziali;")
     print("- l'avvio del server Flask;")

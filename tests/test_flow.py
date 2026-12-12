@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.join(TESTS_DIR, "security"))
 
 from tls_config import SA_URL, AE_URL, sa_verify, ae_verify, ensure_tls_certs, admin_cert
 from common import (create_test_election, close_payload, clean_election_state, pow_fields,
-                    compute_public_key_fingerprint, DATA_DIR, BULLETIN_BOARD_PATH)
+                    compute_public_key_fingerprint, request_token, DATA_DIR, BULLETIN_BOARD_PATH)
 from test_reporter import save_report
 from crypto.keys import deserialize_public_key
 from crypto.rsa_oaep import encrypt
@@ -71,11 +71,8 @@ def main():
 
         # 2 -----------------------------------------------------------------
         print(f"\n[2] Autenticazione di {VOTER['username']} e verifica dei pin AE...")
-        r = requests.post(f"{SA_URL}/authenticate",
-                          json={"username": VOTER["username"], "password": VOTER["password"]},
-                          timeout=10, verify=sa_verify())
+        r, token, _ = request_token(VOTER["username"], VOTER["password"], verify=sa_verify(), timeout=10)
         r.raise_for_status()
-        token, token_signature = r.json()["token"], r.json()["signature"]
         with open(os.path.join(DATA_DIR, "pins.json"), "r", encoding="utf-8") as f:
             pins = json.load(f)
         steps["pins_ok"] = (
@@ -92,7 +89,7 @@ def main():
         enc_seed = encrypt(ae_encrypt_public, seed).hex()
         r = requests.post(f"{AE_URL}/vote", json={
             "enc_vote": enc_vote, "enc_seed": enc_seed, "token": token,
-            "token_signature": token_signature, **pow_fields(enc_vote),
+            **pow_fields(enc_vote),
         }, timeout=10, verify=ae_verify())
         r.raise_for_status()
         receipt = r.json()

@@ -8,11 +8,11 @@ Il progetto **non è un sistema reale di voto**: è un proof of concept eseguito
 
 Il sistema è composto dai seguenti moduli:
 
-- **Sistema di Autenticazione (SA)**: gestisce la registrazione e l'autenticazione degli elettori, emettendo token firmati.
+- **Sistema di Autenticazione (SA)**: gestisce la registrazione e l'autenticazione degli elettori e firma alla cieca il loro token di voto, senza vederne il contenuto.
 - **Autorità Elettorale (AE)**: riceve e verifica i voti cifrati, gestisce il Bulletin Board, calcola la Merkle Root ed esegue lo scrutinio.
 - **Client Votante**: interfaccia CLI per registrazione, autenticazione, voto, conservazione della ricevuta e verifica individuale.
 - **Observer**: strumento per la verifica universale dell'integrità dell'elezione analizzando il Bulletin Board.
-- **Moduli Crittografici**: primitive crittografiche implementate in `src/crypto/` (RSA-OAEP per cifratura, RSA-PSS per firme digitali, Merkle Tree per integrità dei dati, Shamir Secret Sharing per l'escrow della chiave di decifratura).
+- **Moduli Crittografici**: primitive crittografiche implementate in `src/crypto/` (RSA-OAEP per cifratura, RSA-PSS per firme digitali, firme cieche RSA per i token, Merkle Tree per integrità dei dati, Shamir Secret Sharing per l'escrow della chiave di decifratura).
 - **Main Menu**: pannello di controllo principale che coordina inizializzazione, avvio dei server, client, scrutinio, verifica universale e test di sicurezza.
 
 ## Struttura del Progetto
@@ -24,6 +24,7 @@ UniSafe-Vote/
 │   │   ├── keys.py              # Chiavi RSA ed escrow a soglia della chiave di decifratura AE
 │   │   ├── rsa_oaep.py          # RSA-OAEP con seed iniettabile e decifratura verificabile (EM)
 │   │   ├── rsa_pss.py           # Firma/verifica RSA-PSS
+│   │   ├── blind_rsa.py         # Firme cieche RSA (RFC 9474, RSABSSA-SHA384-PSS-Randomized)
 │   │   ├── merkle.py            # Merkle Tree (separazione di dominio foglie/nodi) e prove di inclusione
 │   │   ├── shamir.py            # Shamir Secret Sharing k-su-n
 │   │   └── password.py          # Hash e verifica password (PBKDF2-HMAC-SHA256, 600k iterazioni)
@@ -31,6 +32,7 @@ UniSafe-Vote/
 │   ├── ae.py                    # Server Autorità Elettorale (porta 5002)
 │   ├── admin_auth.py            # TLS mutuo per /close, /reconcile, /shutdown
 │   ├── bb_chain.py              # Catena di hash (prev_hash) dei blocchi del Bulletin Board
+│   ├── vote_token.py            # Token di voto: generazione, accecamento e verifica
 │   ├── client.py                # Client CLI per il voto e la verifica individuale
 │   ├── observer.py              # Verifica universale
 │   ├── init_election.py         # Inizializzazione elezione interattiva
@@ -42,6 +44,7 @@ UniSafe-Vote/
 │   ├── keys/                    # Chiavi RSA, chiave AE cifrata
 │   │   └── trustees/            # Quote Shamir degli scrutatori (simulazione PoC)
 │   ├── receipts/                # Ricevute dei votanti
+│   ├── tokens/                  # Token di voto e segreti dell'elettore (solo locali, mai inviati)
 │   ├── tls/                     # PKI: CA, certificati SA/AE/pannello, CRL, pin SPKI
 │   │   └── ca/                  # Chiave privata e registro della CA (non letti dai server)
 │   ├── bulletin_board.json      # Registro pubblico append-only (blocchi firmati e concatenati)
@@ -165,7 +168,8 @@ ire.silv      / pass_iS95
 
 ## Meccanismi di Sicurezza
 
-- **Anonimato del voto**: il SA rilascia un token opaco (nonce casuale firmato RSA-PSS), senza riferimenti all'identità; l'AE impone l'unicità del voto sul nonce.
+- **Anonimato del voto**: il token lo genera l'elettore (nonce casuale) e il SA lo firma alla cieca (RFC 9474): il SA sa quali elettori hanno ricevuto una firma ma non vede il nonce, quindi nemmeno colludendo con l'AE può collegare un token a un'identità. L'AE impone l'unicità del voto sul nonce.
+- **Nessun riempimento delle urne da parte dell'AE**: il token (nonce, prefisso, firma del SA) è pubblicato accanto a ogni scheda; l'Observer verifica che ogni scheda abbia un token valido e che i nonce siano distinti. L'AE da sola non può produrre firme del SA. La chiave con cui il SA firma i token è dedicata e distinta da quella dei blocchi.
 - **Riservatezza**: il voto è cifrato con RSA-OAEP; la chiave privata di decifratura è protetta da un escrow a soglia (Shamir 2-su-3): la chiave AES che la cifra è divisa tra tre scrutatori, ne servono due per lo scrutinio e gli impegni sulle quote sono pubblicati nel blocco init firmato.
 - **Integrità del registro**: ogni blocco del Bulletin Board è firmato e contiene l'hash del blocco precedente; i voti formano un Merkle Tree con separazione di dominio tra foglie e nodi.
 - **Verifica individuale**: la ricevuta firmata contiene la Merkle Proof e la root del momento del voto; a urne chiuse il client verifica l'inclusione nella root finale e che il registro non sia stato riscritto.
@@ -189,6 +193,7 @@ Test offline (nessun server reale richiesto):
 4. Escrow a soglia della chiave privata AE (Shamir 2-su-3).
 5. Proof of Work con challenge del server e difficoltà per IP.
 6. PKI lato client: impostori dell'AE (self-signed, altra CA, CA compromessa), pinning SPKI e revoca dopo il furto della chiave.
+20. Firme cieche (RFC 9474): correttezza, cecità, separazione delle chiavi e riempimento delle urne da parte dell'AE (offline).
 
 Test con server avviati automaticamente:
 
@@ -197,14 +202,14 @@ Test con server avviati automaticamente:
 9. Resilienza DoS durante la votazione.
 10. Double voting / token replay.
 11. Double voting concorrente (race condition).
-12. Token hoarding, token scaduto e rinnovo con lo stesso nonce.
+12. Token hoarding (un token per elettore, recuperabile ma non duplicabile), token non autentici e prova che il SA non collega token e identità.
 13. Elettore malevolo (seed corrotto) e AE che dichiara nulla una scheda valida.
 14. Verifica individuale di tutte le ricevute, riavvio dell'AE, rimozione di blocchi e manomissione del registro.
 15. Difese del SA: rate limit, IP falsificati, blocco account, timing, endpoint amministrativi.
 16. Registrazione degli elettori (modalità solo liste).
 17. Finestra temporale dell'elezione.
 18. Flusso completo dell'elezione (end-to-end).
-19. TLS mutuo per le operazioni amministrative.
+19. TLS mutuo per le operazioni amministrative e revoca dei certificati a server in esecuzione.
 
 ## Test di Performance
 
@@ -249,8 +254,9 @@ Se `curl` non è disponibile su Windows, usare un client HTTP che consenta di sp
 
 Il progetto è un proof of concept: alcuni limiti sono intrinseci al protocollo scelto e sono discussi nella relazione.
 
-- **Anonimato basato sulla fiducia**: se SA e AE colludono possono collegare token e identità. La soluzione sono le firme cieche (RFC 9474).
-- **Riempimento delle urne**: AE o SA possono aggiungere schede fino al numero di token emessi senza che l'Observer possa contestarle (anche questo si risolve con le firme cieche, che rendono pubblicabile il token).
+- **Correlazione per metadati**: le firme cieche impediscono di collegare il token all'identità, ma non l'indirizzo IP e l'orario di connessione: chi osserva SA e AE può ancora correlare l'autenticazione al voto per tempi e IP. L'anonimato di rete è fuori dallo scopo del progetto.
+- **Token in più firmati dal SA**: l'AE da sola non può riempire le urne, ma un SA disonesto può firmare token per elettori inesistenti o astenuti. Il numero di token firmati è pubblicato alla riconciliazione e le schede non possono superarlo, ma un SA che colluda con l'AE e dichiari quel numero più alto non sarebbe scoperto.
+- **Il token non scade**: una firma cieca non può contenere una scadenza decisa dal SA, che non vede il messaggio. Il token vale per tutta la finestra dell'elezione, controllata dall'AE; chi perde lo stato locale in `data/tokens/` non può riottenerlo.
 - **Nessuna resistenza alla coercizione**: l'elettore conosce il seed e può dimostrare a terzi il proprio voto (servirebbero ElGamal omomorfico o mixnet).
 - **Bulletin Board, pin, quote degli scrutatori e chiave della CA su disco locale**: in un sistema reale il registro sarebbe distribuito, ogni quota custodita dal proprio scrutatore e la chiave della CA conservata offline da un ente distinto dal gestore dei server.
 - **Registrazione senza verifica dell'email**: il dominio è controllato, ma non il possesso della casella.

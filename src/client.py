@@ -11,17 +11,17 @@ Questo programma permette agli elettori di:
 
 Il voto è cifrato con la chiave pubblica dell'Autorità Elettorale (AE)
 e viene inviato insieme a:
-- Un token di autenticazione firmato dal SA
+- Un token di voto generato dall'elettore e firmato alla cieca dal SA
 - Una Proof of Work per prevenire spam
 - Un seed casuale per verificare l'integrità
 """
 
 import os
+import re
 import json
 import hashlib
 import requests
 import sys
-from datetime import datetime, UTC
 from typing import Optional, List, Dict
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 
@@ -32,11 +32,13 @@ from crypto.keys import deserialize_public_key
 from crypto.rsa_oaep import encrypt, verify_raw_decryption, oaep_decode, modulus_length
 from crypto.rsa_pss import verify
 from tls_context import client_session
+import vote_token
 from crypto.merkle import MerkleTree, verify_proof, leaf_hash as merkle_leaf_hash
 SA_URL: str = "https://localhost:5001"  # URL del Sistema di Autenticazione
 AE_URL: str = "https://localhost:5002"  # URL dell'Autorità Elettorale
 BULLETIN_BOARD_PATH: str = "data/bulletin_board.json"
 PINS_PATH: str = "data/pins.json"
+TOKENS_DIR: str = "data/tokens"  # token di voto e relativi segreti dell'elettore (solo locali)
 TLS_DIR: str = "data/tls"  # CA dell'elezione, CRL e pin SPKI dei server
 SECURITY_TLS_MSG = ("\nConnessione rifiutata: l'identità del server non è verificabile "
                     "(certificato non emesso dalla CA dell'elezione, revocato o con chiave diversa "
@@ -64,14 +66,14 @@ class Client:
 
     def __init__(self):
         self.username: Optional[str] = None  # Username dell'elettore autenticato
-        self.token: Optional[str] = None  # Token di autenticazione (se ottenuto)
-        self.token_signature: Optional[str] = None  # Firma del token
+        self.token: Optional[Dict[str, str]] = None  # Token di voto firmato alla cieca (se ottenuto)
         self.receipt: Optional[Dict] = None  # Ricevuta di voto (se ricevuta)
         self.bb: List[Dict] = []  # Bulletin Board caricato da file
         self.init_data: Dict = {}  # Dati di inizializzazione
         self.candidates: List[str] = []  # Lista candidati
         self.ae_encrypt_public: Optional[RSAPublicKey] = None  # Chiave pubblica di cifratura AE
         self.ae_sign_public: Optional[RSAPublicKey] = None  # Chiave pubblica di firma AE
+        self.sa_token_public: Optional[RSAPublicKey] = None  # Chiave pubblica del SA per i token (firma cieca)
         self.trusted_pins: Dict[str, str] = {}
         self._sa_http = None  # sessioni HTTPS create alla prima connessione
         self._ae_http = None
@@ -174,6 +176,9 @@ class Client:
         # Ora le chiavi sono state validate contro il canale trusted separato.
         self.ae_encrypt_public = deserialize_public_key(ae_encrypt_pem)
         self.ae_sign_public = ae_sign_public
+        # La chiave del SA per i token è nel blocco init, la cui firma AE è stata
+        # verificata sopra: serve a completare il token e a controllarne la firma.
+        self.sa_token_public = deserialize_public_key(self.init_data["sa_token_public"])
 
     @property
     def sa_http(self):
@@ -271,24 +276,12 @@ class Client:
                 return False
         return True
 
-    def is_token_expired(self) -> bool:
-        """Check if stored token (if any) is expired."""
-        if not self.token:
-            return False
-        try:
-            token_obj = json.loads(self.token)
-            expires_at = datetime.fromisoformat(token_obj['expires_at'])
-            now = datetime.now(UTC)
-            return now > expires_at
-        except (json.JSONDecodeError, KeyError, ValueError):
-            return True
-
     def can_vote(self) -> bool:
         """Check if user can perform voting (WRITE operation):
         - Authenticated
         - Urn is open
+        - Has a token
         - Has NOT already voted
-        - Token NOT expired
         """
         if not self.username:
             return False
@@ -296,9 +289,7 @@ class Client:
             return False
         if self.has_voted():
             return False
-        if self.is_token_expired():
-            return False
-        return True
+        return self.token is not None
 
     def register(self) -> None:
         """
@@ -336,30 +327,87 @@ class Client:
         except requests.exceptions.ConnectionError:
             print("\nImpossibile connettersi al SA. Assicurati che sia in esecuzione.")
 
+    @staticmethod
+    def _token_path(username: str) -> str:
+        return os.path.join(TOKENS_DIR, re.sub(r"[^A-Za-z0-9_.-]", "_", username) + ".json")
+
+    def _load_token_state(self, username: str) -> Optional[Dict]:
+        """Stato di una richiesta di token già avviata per QUESTA elezione, se esiste."""
+        try:
+            with open(self._token_path(username), "r", encoding="utf-8") as f:
+                state = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            return None
+        if state.get("election_id") != self.init_data["election_id"]:
+            return None
+        return state
+
+    def _save_token_state(self, username: str, state: Dict) -> None:
+        os.makedirs(TOKENS_DIR, exist_ok=True)
+        with open(self._token_path(username), "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+
     def authenticate(self) -> None:
         """
-        Gestisce l'autenticazione presso il SA.
+        Gestisce l'autenticazione presso il SA e l'ottenimento del token di voto.
 
-        Richiede username e password e, se validi, ottiene un token firmato
-        che verrà utilizzato per l'autenticazione presso l'AE.
+        Il token lo genera l'elettore: sceglie un nonce casuale, lo accieca con la
+        chiave pubblica del SA e invia al SA il solo messaggio accecato. Il SA,
+        dopo aver verificato le credenziali, lo firma senza vederlo; il client
+        rimuove l'accecamento e ottiene una firma valida sul nonce. Così il SA
+        sa che l'elettore ha ottenuto un token, ma non può riconoscerlo quando
+        verrà presentato all'AE e pubblicato accanto alla scheda.
+
+        Lo stato della richiesta (nonce e fattore di accecamento) è salvato in
+        data/tokens/ PRIMA dell'invio: se la risposta del SA va persa, ripetendo
+        l'autenticazione si invia lo stesso messaggio e si riottiene la stessa
+        firma. Senza quel file il token non è recuperabile.
         """
         username = input("Inserisci username: ")
         password = input("Inserisci password: ")
 
+        state = self._load_token_state(username)
+        is_new_state = state is None
+        if is_new_state:
+            state = vote_token.prepare_request(self.sa_token_public, self.init_data["election_id"])
+            self._save_token_state(username, state)
+
         try:
             response = self.sa_http.post(
                 f"{SA_URL}/authenticate",
-                json={"username": username, "password": password}
+                json={"username": username, "password": password,
+                      "blinded_msg": state["blinded_msg"]}
             )
 
             if response.status_code == 200:
-                data = response.json()
+                try:
+                    token = vote_token.finish_request(
+                        self.sa_token_public, state, response.json()["blind_signature"])
+                except (ValueError, KeyError):
+                    print("\nLa firma ricevuta dal SA non è valida: il token non è stato accettato.")
+                    return
+                state["token"] = token
+                self._save_token_state(username, state)
                 self.username = username
-                self.token = data["token"]
-                self.token_signature = data["signature"]
-                print("\nAutenticazione riuscita! Token ricevuto.")
+                self.token = token
+                print("\nAutenticazione riuscita! Token firmato alla cieca ricevuto.")
             else:
-                print(f"\nErrore: {response.json().get('error')}")
+                error = response.json().get("error")
+                if response.status_code == 409 and is_new_state:
+                    # Il SA ha già firmato un token per questo elettore, ma qui non
+                    # ne esiste lo stato: la richiesta appena creata è inutile.
+                    try:
+                        os.remove(self._token_path(username))
+                    except OSError:
+                        pass
+                    error = (f"{error}. Lo stato locale del token (data/tokens/) non è presente "
+                             "su questo dispositivo: il token non è recuperabile.")
+                print(f"\nErrore: {error}")
+                if is_new_state and response.status_code in (400, 401, 403, 429):
+                    try:
+                        os.remove(self._token_path(username))
+                    except OSError:
+                        pass
 
         except requests.exceptions.SSLError:
             print(SECURITY_TLS_MSG)
@@ -390,9 +438,8 @@ class Client:
                 print("\nHai già espresso il tuo voto! Non puoi votare di nuovo.")
             elif not self.is_urn_open():
                 print("\nUrne chiuse! Non puoi più votare.")
-            elif self.is_token_expired():
-                print("\nIl tuo token è scaduto: autenticati di nuovo per rinnovarlo "
-                      "(il SA rinnova la stessa credenziale, si può votare una sola volta).")
+            else:
+                print("\nNessun token di voto: autenticati presso il SA.")
             return
 
         # Ricarica i parametri pubblici dal Bulletin Board prima del voto, così
@@ -459,7 +506,6 @@ class Client:
                         "enc_vote": enc_vote_hex,
                         "enc_seed": enc_seed_hex,
                         "token": self.token,
-                        "token_signature": self.token_signature,
                         "pow_challenge": challenge_hex,
                         "pow_nonce": pow_nonce_hex
                     }
@@ -741,8 +787,6 @@ class Client:
                     print("Stato: Modalità sola lettura - Non puoi votare, ma puoi verificare il tuo voto.")
                 if self.has_voted():
                     print("   - Hai già espresso il voto.")
-                if self.is_token_expired():
-                    print("   - Token scaduto.")
                 if not self.is_urn_open():
                     print("   - Urne chiuse.")
             else:

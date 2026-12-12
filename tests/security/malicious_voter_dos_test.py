@@ -42,7 +42,7 @@ from cryptography.hazmat.primitives import serialization
 import sys as _sys
 _sys.path.insert(0, os.path.join(PROJECT_ROOT, "tests"))
 from tls_config import SA_URL, AE_URL, sa_verify, ae_verify, ensure_tls_certs, admin_cert
-from common import create_test_election, close_payload, clean_election_state
+from common import create_test_election, close_payload, clean_election_state, request_token
 from common import get_pow_challenge, solve_pow as solve_pow_challenge, pow_fields
 
 BULLETIN_BOARD_PATH = os.path.join(DATA_DIR, "bulletin_board.json")
@@ -137,14 +137,9 @@ def main():
         ae_pubkey = deserialize_public_key(bb[0]["data"]["ae_encrypt_public"])
 
         print("\n[1] L'attaccante si autentica regolarmente presso il SA...")
-        r1 = requests.post(f"{SA_URL}/authenticate",
-                           json={"username": VOTERS[0]["username"],
-                                 "password": VOTERS[0]["password"]},
-                           verify=sa_verify())
-        print(f"Status code: {r1.status_code}, Response: {r1.text}")
+        r1, token, _ = request_token(VOTERS[0]["username"], VOTERS[0]["password"], verify=sa_verify())
+        print(f"Status code: {r1.status_code}, token firmato alla cieca: {'sì' if token else 'no'}")
         assert r1.status_code == 200
-        token = r1.json()["token"]
-        signature = r1.json()["signature"]
 
         print("[2] L'attaccante costruisce una scheda compromessa...")
         # L'attaccante cifra un voto valido (Lista A, indice 0)
@@ -164,7 +159,6 @@ def main():
             "enc_vote": enc_vote_hex,
             "enc_seed": enc_seed_hex,
             "token": token,
-            "token_signature": signature,
             **pow_fields(enc_vote_hex),
         }
 

@@ -87,7 +87,7 @@ from cryptography.hazmat.primitives import serialization
 import sys as _sys
 _sys.path.insert(0, os.path.join(PROJECT_ROOT, "tests"))
 from tls_config import SA_URL, AE_URL, sa_verify, ae_verify, ensure_tls_certs, admin_cert
-from common import create_test_election, close_payload, clean_election_state
+from common import create_test_election, close_payload, clean_election_state, request_token, fake_token
 from common import get_pow_challenge, solve_pow as solve_pow_challenge, pow_fields
 DATA_DIR           = os.path.join(PROJECT_ROOT, "data")
 KEYS_DIR           = os.path.join(DATA_DIR, "keys")
@@ -247,28 +247,19 @@ def teardown(sa_proc: subprocess.Popen, ae_proc: subprocess.Popen) -> None:
 # Operazioni degli utenti onesti
 # ---------------------------------------------------------------------------
 
-def authenticate_user(user: dict) -> Optional[Tuple[str, str]]:
+def authenticate_user(user: dict) -> Optional[dict]:
     """
-    Autentica un utente presso il SA inviando username e password.
-    Restituisce (token_json, firma_hex) se l'autenticazione ha successo,
-    None altrimenti.
+    Autentica un utente presso il SA e ottiene il token di voto (firma cieca).
+    Restituisce il token se l'autenticazione ha successo, None altrimenti.
     """
     try:
-        r = requests.post(
-            f"{SA_URL}/authenticate",
-            json={"username": user["username"], "password": user["password"]},
-            timeout=10,
-            verify=sa_verify(),
-        )
-        if r.status_code == 200:
-            data = r.json()
-            return data["token"], data["signature"]
-        return None
+        r, token, _ = request_token(user["username"], user["password"], timeout=10, verify=sa_verify())
+        return token if r.status_code == 200 else None
     except Exception:
         return None
 
 
-def vote_user(user: dict, token: str, token_sig: str,
+def vote_user(user: dict, token: dict,
               ae_pub_key, candidate_idx: int) -> Tuple[bool, float, int]:
     """
     Esegue il flusso di voto completo per un utente onesto con retry automatico.
@@ -300,7 +291,6 @@ def vote_user(user: dict, token: str, token_sig: str,
                     "enc_vote":        enc_vote_hex,
                     "enc_seed":        enc_seed.hex(),
                     "token":           token,
-                    "token_signature": token_sig,
                     "pow_challenge":   challenge,
                     "pow_nonce":       pow_nonce,
                 },
@@ -375,8 +365,7 @@ class InvalidFlood:
             payload = {
                 "enc_vote":        os.urandom(256).hex(),
                 "enc_seed":        os.urandom(256).hex(),
-                "token":           '{"nonce":"dead","expires_at":"2100-01-01T00:00:00+00:00"}',
-                "token_signature": os.urandom(256).hex(),
+                "token":           fake_token(),
                 "pow_nonce":       "0000000000000000",  # nonce fisso, PoW invalida
             }
             try:
@@ -433,8 +422,7 @@ class ValidFlood:
                 payload = {
                     "enc_vote":        enc_vote_hex,
                     "enc_seed":        os.urandom(256).hex(),
-                    "token":           '{"nonce":"dead","expires_at":"2100-01-01T00:00:00+00:00"}',
-                    "token_signature": os.urandom(256).hex(),  # firma falsa → rifiutato a step 2
+                    "token":           fake_token(),  # firma falsa → rifiutato a step 2
                     "pow_challenge":   challenge,
                     "pow_nonce":       pow_nonce,
                 }
@@ -483,7 +471,7 @@ def main() -> None:
         print("  FASE 1 — Autenticazione utenti onesti (pre-attacco)")
         print("=" * 70)
 
-        tokens: Dict[str, Tuple[str, str]] = {}
+        tokens: Dict[str, dict] = {}
         for user in HONEST_USERS:
             result = authenticate_user(user)
             if result:
@@ -556,8 +544,7 @@ def main() -> None:
         vote_threads = []
 
         def do_vote(user: dict) -> None:
-            tok, sig = tokens[user["username"]]
-            ok, ms, attempts = vote_user(user, tok, sig, ae_pub, candidate_idx=0)
+            ok, ms, attempts = vote_user(user, tokens[user["username"]], ae_pub, candidate_idx=0)
             vote_results[user["username"]] = (ok, ms, attempts)
 
         for user in HONEST_USERS:

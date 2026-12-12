@@ -307,7 +307,7 @@ def start_sa() -> None:
     print_explanation("""
 Il Sistema di Autenticazione (SA) ha il compito di:
 1. Verificare le credenziali degli elettori
-2. Generare e firmare token di autenticazione
+2. Firmare alla cieca il token di voto generato dall'elettore
 3. Impedire voti multipli dallo stesso elettore
 
 Il server verrà avviato in un nuovo terminale.
@@ -403,6 +403,7 @@ def reset_election() -> None:
     ae_state_path = os.path.join(PROJECT_DIR, "data", "ae_state.json")
     pins_path = os.path.join(PROJECT_DIR, "data", "pins.json")
     tls_dir = os.path.join(PROJECT_DIR, "data", "tls")
+    tokens_dir = os.path.join(PROJECT_DIR, "data", "tokens")
 
     if not has_election_configuration():
         print("Nessuna configurazione di elezione trovata da rimuovere.")
@@ -447,6 +448,10 @@ Dopo il reset sarà possibile creare una nuova elezione con chiavi completamente
             if os.path.isfile(file_path) and filename.lower().endswith(".json"):
                 os.remove(file_path)
 
+    # Token di voto e segreti dell'elettore (nonce, fattore di accecamento)
+    if os.path.isdir(tokens_dir):
+        shutil.rmtree(tokens_dir)
+
     # Rimuovi la PKI generata per questa elezione: CA (chiave e registro),
     # certificati, CRL e pin SPKI
     if os.path.isdir(tls_dir):
@@ -470,6 +475,7 @@ def _silent_reset_after_test() -> None:
     data_dir     = os.path.join(PROJECT_DIR, "data")
     keys_dir     = os.path.join(data_dir, "keys")
     receipts_dir = os.path.join(data_dir, "receipts")
+    tokens_dir   = os.path.join(data_dir, "tokens")
 
     cleaned = False
     for fname in ["bulletin_board.json", "voters.json", "ae_state.json", "pins.json"]:
@@ -491,6 +497,10 @@ def _silent_reset_after_test() -> None:
 
     if not os.path.exists(os.path.join(keys_dir, ".gitkeep")):
         open(os.path.join(keys_dir, ".gitkeep"), "a", encoding="utf-8").close()
+
+    if os.path.isdir(tokens_dir):
+        shutil.rmtree(tokens_dir)
+        cleaned = True
 
     if os.path.isdir(receipts_dir):
         for f in os.listdir(receipts_dir):
@@ -788,7 +798,7 @@ Il test avvia e termina SA e AE automaticamente.
             "file": "tests/security/double_voting_attack.py",
             "description": """
 Simula un elettore malevolo che tenta di votare due volte con lo stesso
-token di autenticazione.
+token di voto (firmato alla cieca dal SA).
 
 Il primo voto viene accettato normalmente (HTTP 200). Il secondo invio,
 con lo stesso token ma per un candidato diverso, deve essere rifiutato
@@ -799,26 +809,25 @@ Il test avvia e termina SA e AE automaticamente.
             """,
         },
         "12": {
-            "name": "Token Hoarding & Token Scaduto",
+            "name": "Token Hoarding e Firma Cieca del Token",
             "file": "tests/security/token_hoarding_test.py",
             "description": """
-Verifica le proprietà della politica sui token:
+Il token di voto lo genera l'elettore e il SA lo firma alla cieca, senza
+vederne il nonce. Il test verifica che:
 
-  Test 1 — Token Hoarding: un elettore si autentica due volte presso il
-           SA. Il SA deve restituire sempre lo stesso token (non emettere
-           una seconda credenziale distinta), impedendo l'accumulo di
-           più token di voto.
+  Test 1 - Token hoarding: un elettore ottiene una sola firma. Ripresentando
+           lo STESSO messaggio accecato (risposta persa) il SA restituisce
+           la stessa firma; un messaggio diverso, cioè un secondo token, è
+           rifiutato con HTTP 409.
 
-  Test 2 — Token scaduto: si costruisce un token con firma RSA-PSS
-           valida ma con finestra temporale scaduta (expires_at nel
-           passato). L'AE deve rifiutarlo con HTTP 401.
+  Test 2 - Token non autentici: l'AE rifiuta (HTTP 401) un token firmato con
+           la chiave dei blocchi del SA, con il nonce modificato, per
+           un'altra elezione o con il prefisso alterato.
 
-  Test 3 — Voto valido: si verifica che un token regolare venga
-           accettato normalmente.
+  Test 3 - Voto valido: un token regolare è accettato; il replay è rifiutato.
 
-  Test 4 — Rinnovo: un elettore il cui token è scaduto senza aver
-           votato si autentica di nuovo e riceve un token con lo STESSO
-           nonce. Può votare una volta; un secondo voto è rifiutato (409).
+  Test 4 - Il SA non collega token e identità: né il nonce né la firma
+           pubblicati compaiono nello stato del SA.
 
 Il test avvia e termina SA e AE automaticamente.
             """,
@@ -854,8 +863,8 @@ il token, tutte le richieste arrivate nel frattempo verrebbero accettate
 (race condition check-then-act). Il test verifica che:
   - venga accettata esattamente una scheda (HTTP 200) e le altre 7
     rifiutate con HTTP 409;
-  - 6 autenticazioni simultanee dello stesso elettore presso il SA
-    restituiscano tutte lo stesso token;
+  - 6 richieste di token simultanee dello stesso elettore, con nonce
+    diversi, ottengano una sola firma dal SA (le altre 409);
   - AE e Bulletin Board registrino un solo voto.
 
 Il test avvia e termina SA e AE automaticamente.
@@ -980,6 +989,26 @@ difficoltà solo per l'IP attaccante e non per gli elettori onesti.
 Non richiede server avviati — è un test offline sulle funzioni dell'AE.
             """,
         },
+        "20": {
+            "name": "Firme Cieche (RFC 9474) e Riempimento delle Urne",
+            "file": "tests/security/blind_token_test.py",
+            "description": """
+Il SA firma alla cieca il token di voto: non vede il nonce che finirà accanto
+alla scheda. Il test (offline) verifica che:
+
+  1. la firma sia valida con la verifica RSA-PSS standard e solo per il
+     proprio messaggio, prefisso e chiave;
+  2. il SA non possa collegare un token a un elettore: per ogni coppia
+     (elettore, token pubblicato) esiste un fattore di accecamento coerente
+     con ciò che il SA ricorda, quindi ogni associazione è compatibile;
+  3. la chiave dei token sia separata da quella dei blocchi, perché chi
+     ottiene una firma cieca può farsi firmare qualunque messaggio;
+  4. l'AE da sola non possa riempire le urne: schede con token inventato,
+     con la chiave sbagliata o con un nonce già usato sono scoperte.
+
+Non richiede server avviati.
+            """,
+        },
         "19": {
             "name": "TLS Mutuo per le Operazioni Amministrative",
             "file": "tests/security/admin_mtls_test.py",
@@ -1023,6 +1052,7 @@ Il test avvia e termina SA e AE automaticamente.
         print(menu_option("4", TESTS["4"]["name"], available=True))
         print(menu_option("5", TESTS["5"]["name"], available=True))
         print(menu_option("6", TESTS["6"]["name"], available=True))
+        print(menu_option("20", TESTS["20"]["name"], available=True))
 
         print(f"\n{section_title('TEST DI ATTACCO (server avviati automaticamente)')}")
         print(menu_option("7", TESTS["7"]["name"], available=True))
@@ -1043,7 +1073,7 @@ Il test avvia e termina SA e AE automaticamente.
         print(menu_option("0", "Torna al menu principale", available=True))
         print("="*70)
 
-        choice = input("\nSeleziona un test (0-19): ").strip()
+        choice = input("\nSeleziona un test (0-20): ").strip()
 
         if choice == "0":
             break

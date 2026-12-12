@@ -44,7 +44,7 @@ sys.path.insert(0, TESTS_SEC_DIR)
 import double_voting_attack as base
 from test_reporter import save_report
 from tls_config import AE_URL, SA_URL, ae_verify, sa_verify, admin_cert
-from common import close_payload
+from common import close_payload, request_token
 
 from client import Client
 from crypto.keys import load_private_key, deserialize_public_key
@@ -65,19 +65,17 @@ TAMPERED_LEAF = 2            # scheda riscritta dall'AE corrotta nella Fase 5
 RECEIPTS_DIR = os.path.join(PROJECT_ROOT, "data", "receipts")
 
 
-def authenticate(voter: dict):
-    r = requests.post(f"{SA_URL}/authenticate",
-                      json={"username": voter["username"], "password": voter["password"]},
-                      timeout=10, verify=sa_verify())
+def authenticate(voter: dict) -> dict:
+    """Ottiene il token di voto (firma cieca del SA)."""
+    r, token, _ = request_token(voter["username"], voter["password"], timeout=10, verify=sa_verify())
     r.raise_for_status()
-    body = r.json()
-    return body["token"], body["signature"]
+    return token
 
 
 def cast_vote(voter: dict, candidate_index: int) -> dict:
     """Autentica l'elettore, vota e salva la ricevuta come farebbe il client."""
-    token, sig = authenticate(voter)
-    payload = base.create_vote_payload(token, sig, candidate_index=candidate_index)
+    token = authenticate(voter)
+    payload = base.create_vote_payload(token, candidate_index=candidate_index)
     r = requests.post(f"{AE_URL}/vote", json=payload, timeout=10, verify=ae_verify())
     r.raise_for_status()
     receipt = r.json()
