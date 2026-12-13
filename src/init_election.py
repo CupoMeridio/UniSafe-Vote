@@ -201,11 +201,13 @@ def main() -> None:
     # verrebbero distribuite agli elettori prima della consultazione.
     pins = {
         "ae_encrypt_public": compute_public_key_fingerprint(init_data["ae_encrypt_public"]),
-        "ae_sign_public": compute_public_key_fingerprint(init_data["ae_sign_public"])
+        "ae_sign_public": compute_public_key_fingerprint(init_data["ae_sign_public"]),
+        "sa_sign_public": compute_public_key_fingerprint(init_data["sa_sign_public"]),
+        "sa_token_public": compute_public_key_fingerprint(init_data["sa_token_public"])
     }
     with open("data/pins.json", "w", encoding="utf-8") as f:
         json.dump(pins, f, indent=2, ensure_ascii=False)
-    print("  Impronte AE salvate in data/pins.json")
+    print("  Impronte delle chiavi di AE e SA salvate in data/pins.json")
     print("  Chiave privata AE cifrata in data/keys/ae_encrypt_private.enc con una chiave AES casuale")
     print("  Chiave AES divisa in 3 quote (Shamir, soglia 2) per gli scrutatori: data/keys/trustees/")
     print("  Impegni sulle quote pubblicati nel blocco init del Bulletin Board")

@@ -154,6 +154,12 @@ def issue_pow_challenge(ip: str) -> Dict:
             "expires_in": POW_CHALLENGE_TTL_SECONDS}
 
 
+def registry_sealed() -> bool:
+    """True se il SA ha già pubblicato la riconciliazione sul Bulletin Board."""
+    with open(bulletin_board_path, "r", encoding="utf-8") as f:
+        return any(block.get("type") == "reconciliation_sa" for block in json.load(f))
+
+
 def load_ae_state() -> None:
     """
     Carica lo stato privato AE necessario a impedire voti multipli.
@@ -439,6 +445,12 @@ def vote():
             # eseguito mentre questa richiesta verificava PoW e firma.
             if not urn_open:
                 return jsonify({"error": "Urne chiuse"}), 403
+
+            # La riconciliazione del SA sigilla il registro (contiene l'hash
+            # del blocco precedente): una scheda registrata dopo non sarebbe
+            # sigillata, e l'Observer la contesterebbe.
+            if registry_sealed():
+                return jsonify({"error": "Votazione conclusa: il registro è stato riconciliato"}), 403
 
             if token_identifier in used_tokens:
                 print(f"[AE] {datetime.now().isoformat()} - Token già usato")

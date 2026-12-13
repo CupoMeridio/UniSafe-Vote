@@ -375,7 +375,7 @@ Questa operazione:
    - Coppia per firma dell'AE
 2. Crea il Bulletin Board (registro pubblico append-only)
 3. Definisce i candidati e i parametri dell'elezione
-4. Genera le impronte trusted AE in data/pins.json
+4. Genera le impronte trusted delle chiavi di AE e SA in data/pins.json
 5. Genera i certificati TLS self-signed per SA e AE (HTTPS)
 6. Permette di SCEGLIERE tra:
    - Sistema preconfigurato (liste stock + utenti già registrati)
@@ -1009,6 +1009,27 @@ alla scheda. Il test (offline) verifica che:
 Non richiede server avviati.
             """,
         },
+        "21": {
+            "name": "AE Disonesta che Riscrive il Bulletin Board",
+            "file": "tests/security/observer_tampering_test.py",
+            "description": """
+L'AE firma quasi tutto il registro e può quindi riscriverlo. Dopo lo
+scrutinio il test fa agire un'AE con tutte le sue chiavi, che ricollega la
+catena di hash e ri-firma, per:
+
+  1. togliere la riconciliazione del SA;
+  2. cancellare una scheda dopo averla tolta;
+  3. cancellare una scheda lasciando il blocco del SA;
+  4. ri-firmare tutto con una chiave AE nuova;
+  5. usare una propria chiave dei token e aggiungere una scheda;
+  6. scambiare i nomi delle liste.
+
+Per ogni tentativo mostra cosa risponde l'Observer. Le difese sono i pin
+trusted delle chiavi e il blocco del SA, che l'AE non può ri-firmare.
+
+Il test avvia e termina SA e AE automaticamente.
+            """,
+        },
         "19": {
             "name": "TLS Mutuo per le Operazioni Amministrative",
             "file": "tests/security/admin_mtls_test.py",
@@ -1068,12 +1089,13 @@ Il test avvia e termina SA e AE automaticamente.
         print(menu_option("17", TESTS["17"]["name"], available=True))
         print(menu_option("18", TESTS["18"]["name"], available=True))
         print(menu_option("19", TESTS["19"]["name"], available=True))
+        print(menu_option("21", TESTS["21"]["name"], available=True))
 
         print(f"\n{section_title('NAVIGAZIONE')}")
         print(menu_option("0", "Torna al menu principale", available=True))
         print("="*70)
 
-        choice = input("\nSeleziona un test (0-20): ").strip()
+        choice = input("\nSeleziona un test (0-21): ").strip()
 
         if choice == "0":
             break

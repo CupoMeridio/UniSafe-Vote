@@ -104,7 +104,9 @@ def main():
 
     pins = {
         "ae_encrypt_public": compute_public_key_fingerprint(init_data["ae_encrypt_public"]),
-        "ae_sign_public": compute_public_key_fingerprint(init_data["ae_sign_public"])
+        "ae_sign_public": compute_public_key_fingerprint(init_data["ae_sign_public"]),
+        "sa_sign_public": compute_public_key_fingerprint(init_data["sa_sign_public"]),
+        "sa_token_public": compute_public_key_fingerprint(init_data["sa_token_public"])
     }
     with open("data/pins.json", "w", encoding="utf-8") as f:
         json.dump(pins, f, indent=2, ensure_ascii=False)

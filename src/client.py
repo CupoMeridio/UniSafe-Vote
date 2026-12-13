@@ -101,14 +101,15 @@ class Client:
         if not isinstance(pins, dict):
             raise SecurityError("data/pins.json non valido: il file deve contenere un oggetto JSON.")
 
-        required = ["ae_encrypt_public", "ae_sign_public"]
+        required = ["ae_encrypt_public", "ae_sign_public", "sa_token_public"]
         missing = [key for key in required if key not in pins]
         if missing:
             raise SecurityError(f"data/pins.json incompleto: mancano i pin {', '.join(missing)}.")
 
         return {
             "ae_encrypt_public": pins["ae_encrypt_public"],
-            "ae_sign_public": pins["ae_sign_public"]
+            "ae_sign_public": pins["ae_sign_public"],
+            "sa_token_public": pins["sa_token_public"]
         }
 
     def _pin_matches(self, received: str, trusted: str) -> bool:
@@ -178,7 +179,13 @@ class Client:
         self.ae_sign_public = ae_sign_public
         # La chiave del SA per i token è nel blocco init, la cui firma AE è stata
         # verificata sopra: serve a completare il token e a controllarne la firma.
-        self.sa_token_public = deserialize_public_key(self.init_data["sa_token_public"])
+        sa_token_pem = self.init_data["sa_token_public"]
+        if not self._pin_matches(compute_public_key_fingerprint(sa_token_pem), self.trusted_pins["sa_token_public"]):
+            raise SecurityError(
+                "Impronta della chiave pubblica del SA per i token non corrispondente! "
+                "Possibile sostituzione del Bulletin Board."
+            )
+        self.sa_token_public = deserialize_public_key(sa_token_pem)
 
     @property
     def sa_http(self):

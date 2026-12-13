@@ -16,6 +16,16 @@ Le verifiche effettuate sono:
 7. Riconciliazione tra token emessi e schede
 8. Catena di hash (prev_hash) e firma di ogni blocco del Bulletin Board
 9. Token firmato alla cieca dal SA per ogni scheda, con nonce distinti
+10. Chiavi del blocco init uguali ai pin trusted (data/pins.json)
+11. Completezza del registro: blocchi di chiusura presenti una sola volta e
+    nessuna scheda dopo la riconciliazione del SA
+
+I passi 10 e 11 sono quelli che rendono efficaci gli altri contro un'AE
+disonesta. L'AE firma quasi tutto il registro, comprese le chiavi pubblicate nel
+blocco init: senza pin esterni potrebbe sostituirle e ri-firmare tutto. La
+riconciliazione del SA, che l'AE non può ri-firmare, contiene l'hash del blocco
+precedente e quindi SIGILLA l'intero registro fino a quel punto: senza
+pretenderne la presenza l'AE potrebbe toglierla e riscrivere le schede.
 
 Tutto questo è possibile grazie al fatto che il Bulletin Board è un
 registro append-only, pubblico e firmato digitalmente.
@@ -26,6 +36,7 @@ import json
 import hashlib
 import sys
 from typing import List, Dict
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -36,6 +47,53 @@ from crypto.rsa_oaep import encrypt, verify_raw_decryption, oaep_decode, is_vali
 from crypto.merkle import MerkleTree, verify_proof, leaf_hash as merkle_leaf_hash
 from bb_chain import find_chain_break, block_hash
 from vote_token import verify_token
+
+
+PINS_PATH = "data/pins.json"
+PINNED_KEYS = ("ae_sign_public", "ae_encrypt_public", "sa_sign_public", "sa_token_public")
+
+
+def key_fingerprint(pem: str) -> str:
+    """Impronta SHA-256 (DER SubjectPublicKeyInfo) di una chiave pubblica."""
+    der = deserialize_public_key(pem).public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return hashlib.sha256(der).hexdigest()
+
+
+def check_key_pins(init_data: Dict, pins: Dict) -> List[str]:
+    """
+    Confronta le chiavi del blocco init con i pin distribuiti fuori dal registro.
+
+    Returns:
+        I nomi delle chiavi senza pin o diverse da quella attesa.
+    """
+    wrong = []
+    for name in PINNED_KEYS:
+        expected = str(pins.get(name, "")).removeprefix("sha256:")
+        if not expected or name not in init_data or key_fingerprint(init_data[name]) != expected:
+            wrong.append(name)
+    return wrong
+
+
+def check_registry_completeness(bb: List[Dict]) -> List[str]:
+    """
+    Controlla che il registro chiuso contenga tutto ciò che deve.
+
+    Returns:
+        La descrizione dei problemi trovati (lista vuota se il registro è completo).
+    """
+    types = [block.get("type") for block in bb]
+    problems = []
+    for name in ("init", "reconciliation_sa", "reconciliation_ae", "merkle_root", "scrutinio"):
+        if types.count(name) != 1:
+            problems.append(f"blocco '{name}' presente {types.count(name)} volte (attesa: 1)")
+    if not types or types[0] != "init":
+        problems.append("il primo blocco non è 'init'")
+    if "reconciliation_sa" in types:
+        unsealed = [i for i, t in enumerate(types) if t == "vote" and i > types.index("reconciliation_sa")]
+        if unsealed:
+            problems.append(f"schede registrate dopo la riconciliazione del SA, quindi non sigillate: blocchi {unsealed}")
+    return problems
 
 
 def check_vote_tokens(bb: List[Dict], init_data: Dict) -> tuple:
@@ -107,6 +165,7 @@ def main() -> None:
     NULL_LABEL = "Scheda nulla"
 
     all_passed = True
+    vote_blocks = [block for block in bb if block["type"] == "vote"]
 
     # 1. Verifica firma del blocco init
     print("\n1. Verifica firma blocco init... ", end="")
@@ -327,7 +386,8 @@ def main() -> None:
                 print(f"FAIL (Voti ricevuti {total_votes} > Token emessi {total_tokens})")
                 all_passed = False
     else:
-        print("Saltato (Blocchi di riconciliazione mancanti)")
+        print("FAIL (Blocchi di riconciliazione mancanti)")
+        all_passed = False
 
 
     # 8. Catena di hash e firma di OGNI blocco. Le verifiche precedenti
@@ -375,6 +435,34 @@ def main() -> None:
             print(f"   Schede senza un token valido del SA (indici): {invalid_tokens}")
         if duplicated_nonces:
             print(f"   Schede con un nonce già usato (indici): {duplicated_nonces}")
+
+    # 10. Le chiavi usate in tutti i passi precedenti vengono dal blocco init,
+    #     che è firmato dall'AE: valgono solo se coincidono con i pin ricevuti
+    #     per un canale diverso dal registro.
+    print("\n10. Verifica delle chiavi del registro contro i pin trusted... ", end="")
+    try:
+        with open(PINS_PATH, "r", encoding="utf-8") as f:
+            pins = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        pins = {}
+    wrong_keys = check_key_pins(init_data, pins)
+    if not wrong_keys:
+        print(f"OK ({len(PINNED_KEYS)} chiavi)")
+    else:
+        print("FAIL")
+        all_passed = False
+        print(f"   Chiavi senza pin o diverse da quella attesa: {', '.join(wrong_keys)}")
+
+    # 11. Completezza del registro (vedi check_registry_completeness).
+    print("\n11. Verifica della completezza del registro... ", end="")
+    problems_found = check_registry_completeness(bb)
+    if not problems_found:
+        print("OK (riconciliazioni presenti, tutte le schede sigillate dal SA)")
+    else:
+        print("FAIL")
+        all_passed = False
+        for problem in problems_found:
+            print(f"   - {problem}")
 
     print("\n=== RISULTATO FINALE ===")
     if all_passed:

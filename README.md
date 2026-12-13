@@ -169,9 +169,10 @@ ire.silv      / pass_iS95
 ## Meccanismi di Sicurezza
 
 - **Anonimato del voto**: il token lo genera l'elettore (nonce casuale) e il SA lo firma alla cieca (RFC 9474): il SA sa quali elettori hanno ricevuto una firma ma non vede il nonce, quindi nemmeno colludendo con l'AE può collegare un token a un'identità. L'AE impone l'unicità del voto sul nonce.
-- **Nessun riempimento delle urne da parte dell'AE**: il token (nonce, prefisso, firma del SA) è pubblicato accanto a ogni scheda; l'Observer verifica che ogni scheda abbia un token valido e che i nonce siano distinti. L'AE da sola non può produrre firme del SA. La chiave con cui il SA firma i token è dedicata e distinta da quella dei blocchi.
+- **Nessun riempimento delle urne da parte dell'AE**: il token (nonce, prefisso, firma del SA) è pubblicato accanto a ogni scheda; l'Observer verifica che ogni scheda abbia un token valido e che i nonce siano distinti, con la chiave del SA confrontata con il pin. L'AE da sola non può produrre firme del SA. La chiave con cui il SA firma i token è dedicata e distinta da quella dei blocchi.
 - **Riservatezza**: il voto è cifrato con RSA-OAEP; la chiave privata di decifratura è protetta da un escrow a soglia (Shamir 2-su-3): la chiave AES che la cifra è divisa tra tre scrutatori, ne servono due per lo scrutinio e gli impegni sulle quote sono pubblicati nel blocco init firmato.
 - **Integrità del registro**: ogni blocco del Bulletin Board è firmato e contiene l'hash del blocco precedente; i voti formano un Merkle Tree con separazione di dominio tra foglie e nodi.
+- **Registro non riscrivibile dall'AE**: la riconciliazione del SA, che l'AE non può ri-firmare, sigilla il registro; l'Observer la pretende, rifiuta schede successive e confronta le chiavi di AE e SA con i pin in `data/pins.json`.
 - **Verifica individuale**: la ricevuta firmata contiene la Merkle Proof e la root del momento del voto; a urne chiuse il client verifica l'inclusione nella root finale e che il registro non sia stato riscritto.
 - **Verifica universale**: per ogni scheda l'AE pubblica la decifratura `EM = c^d mod n`; chiunque verifica che `EM^e mod n == c` e ricostruisce il contenuto di ogni scheda, nulle comprese.
 - **Anti-DoS e anti-brute force**: Proof of Work su una challenge del server (autenticata, legata all'IP, con scadenza, monouso) con difficoltà adattiva per IP; rate limit per IP e blocco per account sul SA; tempi di risposta uguali per username esistenti e inesistenti.
@@ -210,6 +211,7 @@ Test con server avviati automaticamente:
 17. Finestra temporale dell'elezione.
 18. Flusso completo dell'elezione (end-to-end).
 19. TLS mutuo per le operazioni amministrative e revoca dei certificati a server in esecuzione.
+21. AE disonesta che riscrive e ri-firma il Bulletin Board: cancellazione e aggiunta di schede, chiavi sostituite, liste scambiate.
 
 ## Test di Performance
 
@@ -256,6 +258,7 @@ Il progetto è un proof of concept: alcuni limiti sono intrinseci al protocollo 
 
 - **Correlazione per metadati**: le firme cieche impediscono di collegare il token all'identità, ma non l'indirizzo IP e l'orario di connessione: chi osserva SA e AE può ancora correlare l'autenticazione al voto per tempi e IP. L'anonimato di rete è fuori dallo scopo del progetto.
 - **Token in più firmati dal SA**: l'AE da sola non può riempire le urne, ma un SA disonesto può firmare token per elettori inesistenti o astenuti. Il numero di token firmati è pubblicato alla riconciliazione e le schede non possono superarlo, ma un SA che colluda con l'AE e dichiari quel numero più alto non sarebbe scoperto.
+- **Pin e sigillo**: i pin devono arrivare per un canale che l'AE non controlla (nel PoC è un file locale). Un'AE che colluda con il SA può ri-firmare anche la riconciliazione, e una scheda scartata prima del sigillo si scopre solo con la ricevuta.
 - **Il token non scade**: una firma cieca non può contenere una scadenza decisa dal SA, che non vede il messaggio. Il token vale per tutta la finestra dell'elezione, controllata dall'AE; chi perde lo stato locale in `data/tokens/` non può riottenerlo.
 - **Nessuna resistenza alla coercizione**: l'elettore conosce il seed e può dimostrare a terzi il proprio voto (servirebbero ElGamal omomorfico o mixnet).
 - **Bulletin Board, pin, quote degli scrutatori e chiave della CA su disco locale**: in un sistema reale il registro sarebbe distribuito, ogni quota custodita dal proprio scrutatore e la chiave della CA conservata offline da un ente distinto dal gestore dei server.
