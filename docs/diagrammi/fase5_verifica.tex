@@ -1,0 +1,30 @@
+\begin{tikzpicture}
+  \inizio
+  \def\seqcentro{6.8}
+  \attore{el}{1}{Elettore\\(client)}
+  \attore{bb}{6.8}{Bulletin Board}
+  \attore{obs}{12.6}{Osservatore\\(Observer)}
+
+  \fase{Verifica individuale}
+  \msg{el}{bb}{legge il registro}
+  \proprio{el}{Firma dell'AE sulla ricevuta}
+  \proprio{el}{Merkle proof e radice al momento del voto}
+  \proprio{el}{Registro non riscritto da allora}
+  \proprio{el}{Scheda nella radice finale e nello scrutinio}
+
+  \fase{Verifica universale}
+  \msg{obs}{bb}{legge il registro (e i pin, da un altro canale)}
+  \proprio{obs}{verifica}
+  \nota{9.9}{8.2}{10}{\textbf{\theseqn. Undici controlli:}\\
+   1-3: firme di \texttt{init}, \texttt{merkle\_root}, \texttt{scrutinio}\\
+   4: Merkle Tree ricostruito dai voti\\
+   5: ogni decifratura ($\mathtt{EM}^{e} \bmod n = c$) e conteggio\\
+   6: Merkle proof di ogni voto\\
+   7: riconciliazione: schede non superiori ai token\\
+   8: catena di hash e firma di ogni blocco\\
+   9: token del SA valido e nonce distinto per ogni scheda\\
+   10: chiavi del registro uguali ai pin\\
+   11: registro completo, nessuna scheda dopo il sigillo del SA}
+  \nota{6.8}{12.6}{5}{\textbf{Limiti che restano:} una scheda scartata prima del sigillo si scopre solo con la ricevuta; un'AE che colluda con il SA può riscrivere il registro; il SA può firmare token in più; l'elettore può dimostrare il proprio voto (no receipt-freeness); indirizzo IP e orari restano correlabili; si assume integro il dispositivo dell'elettore.}
+  \chiudi
+\end{tikzpicture}

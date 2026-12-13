@@ -1,0 +1,28 @@
+\begin{tikzpicture}
+  \inizio
+  \def\seqcentro{6.8}
+  \attore{cli}{1}{Client\\dell'elettore}
+  \attore{sa}{8.2}{Sistema di\\Autenticazione (SA)}
+  \attore{db}{13.4}{\texttt{voters.json}}
+
+  \fase{Preparazione del token sul client}
+  \proprio{cli}{Sceglie il nonce del token (o riprende lo stato salvato)}
+  \proprio{cli}{Accieca (elezione, nonce) con la chiave \texttt{sa\_token}}
+  \proprio{cli}{Salva nonce e fattore di accecamento in \texttt{data/tokens/}}
+
+  \fase{Autenticazione e firma cieca (TLS)}
+  \msg{cli}{sa}{\texttt{/authenticate}: username, password, messaggio accecato}
+  \proprio{sa}{Rate limit, blocco account, PBKDF2}
+  \nota{11.9}{3.6}{2}{Credenziali errate: 401. Troppi tentativi: 429.}
+  \msg{sa}{db}{firma già rilasciata?}
+  \risp{db}{sa}{messaggio e firma salvati, o nulla}
+  \nota{4.4}{6.2}{4}{\textbf{Stesso} messaggio già firmato: restituisce la stessa firma.\\ Messaggio \textbf{diverso}: 409 (un elettore, un token).\\ Nuova richiesta dopo la riconciliazione: 403.}
+  \proprio{sa}{Firma alla cieca (\texttt{sa\_token})}
+  \msg{sa}{db}{salva messaggio e firma}
+  \risp{sa}{cli}{firma cieca}
+
+  \fase{Sul client}
+  \proprio{cli}{Rimuove l'accecamento e verifica la firma (RSA-PSS)}
+  \nota{6.8}{9}{2}{\textbf{Token} = (nonce, prefisso, firma). Il SA sa chi ha ottenuto una firma, ma non ha mai visto il nonce.}
+  \chiudi
+\end{tikzpicture}

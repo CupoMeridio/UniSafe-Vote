@@ -1,0 +1,70 @@
+% ============================================================
+%  Macro per i diagrammi di sequenza (TikZ)
+%
+%  Uso, dentro un ambiente tikzpicture:
+%    \attore{id}{x}{etichetta}          partecipante (colonna) alla coordinata x (cm)
+%    \fase{titolo}                      separatore di fase
+%    \msg{da}{a}{testo}                 messaggio numerato
+%    \risp{da}{a}{testo}                risposta numerata (tratteggiata)
+%    \proprio{chi}{testo}               operazione interna (numerata)
+%    \nota{x}{larghezza}{righe}{testo}  riquadro di nota centrato in x
+%    \vuoto{cm}                         spazio verticale
+%    \chiudi                            disegna le linee di vita (ultima riga)
+% ============================================================
+\newcounter{seqn}
+\def\seqy{0}
+\def\seqattori{}
+
+\newcommand{\avanza}[1]{\pgfmathsetmacro{\seqtmp}{\seqy-(#1)}\xdef\seqy{\seqtmp}}
+
+\newcommand{\inizio}{\setcounter{seqn}{0}\gdef\seqy{-0.7}\gdef\seqattori{}}
+
+\newcommand{\attore}[3]{%
+  \node[seqattore] (testa-#1) at (#2,0) {#3};
+  \coordinate (col-#1) at (#2,0);
+  \xdef\seqattori{\seqattori,#1}}
+
+\newcommand{\fase}[1]{%
+  \avanza{0.45}
+  \node[seqfase] at (\seqcentro,\seqy) {#1};
+  \avanza{0.35}}
+
+\newcommand{\msg}[3]{%
+  \stepcounter{seqn}\avanza{0.58}
+  \draw[seqfreccia] (col-#1 |- 0,\seqy) -- node[seqtesto,above] {\textbf{\theseqn.}~#3} (col-#2 |- 0,\seqy);}
+
+\newcommand{\risp}[3]{%
+  \stepcounter{seqn}\avanza{0.58}
+  \draw[seqfreccia,densely dashed] (col-#1 |- 0,\seqy) -- node[seqtesto,above] {\textbf{\theseqn.}~#3} (col-#2 |- 0,\seqy);}
+
+\newcommand{\proprio}[2]{%
+  \stepcounter{seqn}\avanza{0.5}
+  \draw[seqfreccia] (col-#1 |- 0,\seqy) -- ++(0.45,0) -- ++(0,-0.26) -- ++(-0.45,0);
+  \node[seqtesto,anchor=west] at ([xshift=0.55cm]col-#1 |- 0,\seqy-0.12) {\textbf{\theseqn.}~#2};
+  \avanza{0.26}}
+
+\newcommand{\nota}[4]{%
+  \avanza{0.28}
+  \node[seqnota,text width=#2cm,anchor=north] at (#1,\seqy) {#4};
+  \avanza{#3*0.33+0.22}}
+
+\newcommand{\vuoto}[1]{\avanza{#1}}
+
+\newcommand{\chiudi}{%
+  \avanza{0.35}
+  \begin{scope}[on background layer]
+    \foreach \a in \seqattori {%
+      \ifx\a\empty\else
+        \draw[seqvita] (testa-\a.south) -- (col-\a |- 0,\seqy);
+      \fi}
+  \end{scope}}
+
+\tikzset{
+  seqattore/.style={draw=unisablue,fill=unisablue!8,rounded corners=2pt,align=center,
+                    font=\scriptsize\bfseries,inner sep=3pt,minimum height=0.8cm},
+  seqvita/.style={draw=gray!60,dashed},
+  seqfreccia/.style={->,>=stealth,draw=unisablue},
+  seqtesto/.style={font=\scriptsize,inner sep=1.5pt,fill=white,align=center},
+  seqnota/.style={draw=unisagold,fill=unisagold!10,font=\scriptsize,align=left,inner sep=4pt},
+  seqfase/.style={draw=black!60,fill=white,font=\scriptsize\bfseries,inner sep=3pt},
+}

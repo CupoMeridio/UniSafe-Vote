@@ -1,0 +1,29 @@
+\begin{tikzpicture}
+  \inizio
+  \def\seqcentro{6.8}
+  \attore{adm}{0.9}{Pannello\\amministrativo}
+  \attore{scr}{3.9}{Scrutatori}
+  \attore{sa}{6.6}{SA}
+  \attore{ae}{9.4}{AE}
+  \attore{bb}{13.8}{Bulletin\\Board}
+
+  \fase{Sigillo del registro (TLS mutuo)}
+  \msg{adm}{sa}{\texttt{/reconcile}}
+  \msg{sa}{bb}{\texttt{reconciliation\_sa}: token firmati, \texttt{prev\_hash}}
+  \nota{9.4}{8}{2}{Firmato con \texttt{sa\_sign}, che l'AE non possiede: fissa tutto il registro precedente. Da qui l'AE rifiuta nuovi voti.}
+
+  \fase{Chiusura delle urne (TLS mutuo)}
+  \msg{scr}{adm}{almeno 2 quote}
+  \msg{adm}{ae}{\texttt{/close} con le quote}
+  \proprio{ae}{Verifica le quote e ricostruisce la chiave}
+  \nota{3.9}{5.6}{2}{Con meno di 2 quote valide la chiusura è rifiutata e la chiave resta inaccessibile.}
+  \msg{ae}{bb}{\texttt{reconciliation\_ae}: numero di schede}
+  \msg{ae}{bb}{\texttt{merkle\_root} finale}
+
+  \fase{Scrutinio}
+  \proprio{ae}{Per ogni scheda: $\mathtt{EM} = c^{d} \bmod n$}
+  \proprio{ae}{Decodifica OAEP: voto e seed}
+  \nota{3.9}{5.6}{2}{Voto fuori dalle liste: Scheda nulla, comunque con la sua decifratura pubblicata.}
+  \msg{ae}{bb}{\texttt{scrutinio}: totali; voto, seed, $\mathtt{EM}$}
+  \chiudi
+\end{tikzpicture}

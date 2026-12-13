@@ -1,0 +1,25 @@
+\begin{tikzpicture}
+  \inizio
+  \def\seqcentro{7}
+  \attore{adm}{0.9}{Amministratore\\(inizializzazione)}
+  \attore{scr}{5.6}{Scrutatori\\(3)}
+  \attore{bb}{9.6}{Bulletin Board}
+  \attore{cli}{13.6}{Client\\dell'elettore}
+
+  \fase{PKI e chiavi}
+  \proprio{adm}{CA dell'elezione; certificati di SA, AE e pannello su CSR; CRL e pin SPKI}
+  \proprio{adm}{Coppie RSA-2048: \texttt{sa\_sign}, \texttt{sa\_token}, \texttt{ae\_sign}, \texttt{ae\_encrypt}}
+  \proprio{adm}{Chiave privata di decifratura cifrata con AES-256-GCM (chiave casuale)}
+  \proprio{adm}{Chiave AES divisa con Shamir (soglia 2 su 3) e poi scartata}
+  \msg{adm}{scr}{una quota a ciascuno}
+
+  \fase{Pubblicazione e distribuzione}
+  \msg{adm}{bb}{blocco \texttt{init} firmato dall'AE}
+  \nota{9.6}{4.6}{4}{Contiene: identificativo, liste, apertura e chiusura, chiavi pubbliche di SA e AE, impegni SHA-256 sulle quote.}
+  \msg{adm}{cli}{pin (canale separato dal registro)}
+  \nota{3.6}{5.6}{3}{\textbf{Pin:} impronte di \texttt{ae\_sign}, \texttt{ae\_encrypt}, \texttt{sa\_sign}, \texttt{sa\_token} (\texttt{pins.json}); CA e pin SPKI dei server.}
+  \msg{cli}{bb}{legge il blocco \texttt{init}}
+  \proprio{cli}{verifica}
+  \nota{11.3}{5.6}{3}{Verifica la firma dell'AE e confronta le chiavi con i pin: se non coincidono si ferma.}
+  \chiudi
+\end{tikzpicture}

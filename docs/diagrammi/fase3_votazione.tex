@@ -1,0 +1,32 @@
+\begin{tikzpicture}
+  \inizio
+  \def\seqcentro{6.8}
+  \attore{cli}{0.9}{Client\\dell'elettore}
+  \attore{ae}{6.8}{Autorità\\Elettorale (AE)}
+  \attore{st}{10.6}{Stato AE\\(nonce usati)}
+  \attore{bb}{13.8}{Bulletin\\Board}
+
+  \fase{Preparazione della scheda}
+  \msg{cli}{ae}{\texttt{GET /pow\_challenge}}
+  \risp{ae}{cli}{challenge (HMAC, IP, 120 s, difficoltà)}
+  \proprio{cli}{$\mathtt{Enc_1}$ = OAEP(voto; seed), $\mathtt{Enc_2}$ = OAEP(seed)}
+  \proprio{cli}{PoW su challenge, $\mathtt{Enc_1}$, nonce}
+
+  \fase{Invio e verifiche}
+  \msg{cli}{ae}{\texttt{/vote}: $\mathtt{Enc_1}$, $\mathtt{Enc_2}$, token, PoW}
+  \proprio{ae}{PoW valida (altrimenti 400)}
+  \proprio{ae}{Firma del SA sul token (401)}
+  \proprio{ae}{Finestra dell'elezione (403), scheda ben formata (400)}
+
+  \fase{Sezione critica atomica}
+  \msg{ae}{bb}{registro già sigillato dal SA? (403)}
+  \msg{ae}{st}{nonce già usato? (409)}
+  \msg{ae}{bb}{blocco \texttt{vote}: $\mathtt{Enc_1}$, $\mathtt{Enc_2}$, token, \texttt{prev\_hash}}
+  \proprio{ae}{Aggiunge la foglia al Merkle Tree}
+  \msg{ae}{st}{marca il nonce}
+
+  \fase{Ricevuta}
+  \risp{ae}{cli}{ricevuta firmata: indice, proof, radice al voto}
+  \proprio{cli}{Salva la ricevuta}
+  \chiudi
+\end{tikzpicture}

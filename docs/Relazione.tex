@@ -28,6 +28,8 @@
 \setlength{\headheight}{14pt}
 \usepackage{caption}
 \usepackage{float}
+\usepackage{tikz}
+\usetikzlibrary{backgrounds}
 \newcolumntype{Y}{>{\raggedright\arraybackslash}X}
 
 % ---------- colori UNISA ----------
@@ -58,6 +60,8 @@
   pdftitle={Project Work - Sistema di Votazione Elettronico Sicuro},
   pdfauthor={Università degli Studi di Salerno}
 }
+
+\input{diagrammi/macro}
 
 % ============================================================
 \begin{document}
@@ -1493,14 +1497,14 @@ Il nucleo della trasparenza risiede nel meccanismo di memorizzazione, gestito tr
 Il sistema è suddiviso in processi logicamente separati (SA, AE, Client) per rispettare il Principio di Separazione dei Privilegi, scandendo il flusso in fasi distinte:
 
 \begin{itemize}
-  \item \textbf{Inizializzazione:} Eseguendo gli script di boot (es. \texttt{init\_election.py}), il sistema genera automaticamente in locale le coppie di chiavi asimmetriche (pubblica/privata) per SA e AE tramite \texttt{generate\_rsa\_keypair()}. La chiave privata di decifratura viene subito protetta dall'escrow a soglia e non viene mai salvata in chiaro: le quote degli scrutatori sono scritte in \texttt{data/keys/trustees/}. Le chiavi pubbliche e i parametri dell'escrow vengono scritti nel blocco di genesi (``init'') del Bulletin Board, firmato dall'AE, e le impronte delle chiavi AE in \texttt{data/pins.json}.
+  \item \textbf{Inizializzazione:} Eseguendo gli script di boot (es. \texttt{init\_election.py}), il sistema genera automaticamente in locale le coppie di chiavi asimmetriche (pubblica/privata) per SA e AE tramite \texttt{generate\_rsa\_keypair()}. La chiave privata di decifratura viene subito protetta dall'escrow a soglia e non viene mai salvata in chiaro: le quote degli scrutatori sono scritte in \texttt{data/keys/trustees/}. Le chiavi pubbliche e i parametri dell'escrow vengono scritti nel blocco di genesi (``init'') del Bulletin Board, firmato dall'AE, e le impronte delle chiavi di AE e SA in \texttt{data/pins.json}.
 \end{itemize}
 
-I diagrammi di sequenza che seguono illustrano il flusso del protocollo di WP2; le estensioni descritte in WP3 (firma cieca del token, challenge della PoW, consegna delle quote allo scrutinio, decifratura verificabile) sono riportate nel testo di ciascuna fase.
+I diagrammi di sequenza che seguono illustrano il flusso del sistema implementato, comprese le modifiche descritte in WP3 (firma cieca del token, challenge della PoW, consegna delle quote allo scrutinio, decifratura verificabile, sigillo del registro e pin delle chiavi).
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.95\textwidth]{imgs/sequence\_diagram\_1.png}
+\input{diagrammi/fase1_inizializzazione}
 \caption{Diagramma di sequenza della fase di inizializzazione.}
 \label{fig:inizializzazione_sequence_diagram}
 \end{figure}
@@ -1511,7 +1515,7 @@ I diagrammi di sequenza che seguono illustrano il flusso del protocollo di WP2; 
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.95\textwidth]{imgs/sequence\_diagram\_2.png.jpg}
+\input{diagrammi/fase2_autenticazione}
 \caption{Diagramma di sequenza della fase di autenticazione.}
 \label{fig:autenticazione_sequence_diagram}
 \end{figure}
@@ -1522,7 +1526,7 @@ I diagrammi di sequenza che seguono illustrano il flusso del protocollo di WP2; 
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.95\textwidth]{imgs/sequence\_diagram\_3.png.jpg}
+\input{diagrammi/fase3_votazione}
 \caption{Diagramma di sequenza della fase di votazione.}
 \label{fig:votazione_sequence_diagram}
 \end{figure}
@@ -1533,7 +1537,7 @@ I diagrammi di sequenza che seguono illustrano il flusso del protocollo di WP2; 
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.95\textwidth]{imgs/sequence\_diagram\_4.png}
+\input{diagrammi/fase4_scrutinio}
 \caption{Diagramma di sequenza della fase di scrutinio.}
 \label{fig:scrutinio_sequence_diagram}
 \end{figure}
@@ -1544,7 +1548,7 @@ I diagrammi di sequenza che seguono illustrano il flusso del protocollo di WP2; 
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.95\textwidth]{imgs/sequence\_diagram\_5.jpg}
+\input{diagrammi/fase5_verifica}
 \caption{Diagramma di sequenza della fase di auditing e validazione post-elettorale.}
 \label{fig:auditing_validazione_sequence_diagram}
 \end{figure}
