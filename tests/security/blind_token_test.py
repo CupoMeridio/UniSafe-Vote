@@ -4,7 +4,7 @@ Test delle firme cieche (RFC 9474) e del riempimento delle urne.
 Il token di voto è firmato alla cieca dal SA: il SA firma un messaggio che non
 vede, e la firma risultante è una normale RSA-PSS. Il test (offline, nessun
 server) mostra passo per passo cosa fanno elettore, SA e osservatore, e
-verifica quattro cose:
+verifica cinque cose:
 
   1. Correttezza: la firma ottenuta dopo aver rimosso l'accecamento è valida
      con la verifica RSA-PSS standard (interoperabilità) e solo per il proprio
@@ -20,10 +20,14 @@ verifica quattro cose:
   4. Riempimento delle urne: l'AE, che non può ottenere firme dal SA, non
      riesce ad aggiungere schede che l'Observer non scopra (token inventato,
      firma altrui, nonce riusato).
+  5. Conformità: con le chiavi, il salt e il fattore di accecamento dei vettori
+     ufficiali (RFC 9474, Appendice A) l'implementazione produce gli stessi
+     valori, byte per byte.
 """
 
 import os
 import sys
+import json
 import secrets
 
 PROJECT_ROOT  = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -62,6 +66,56 @@ def issue_token(sa_private, sa_public, election_id: str = ELECTION_ID):
 def vote_block(token: dict) -> dict:
     """Blocco di voto come lo pubblica l'AE (solo i campi che interessano all'Observer)."""
     return {"type": "vote", "data": {"enc_vote": "00", "token": {k: token[k] for k in ("nonce", "prefix", "signature")}}}
+
+
+VECTORS_PATH = os.path.join(TESTS_SEC_DIR, "vectors", "rfc9474.json")
+
+
+def vector_private_key(vector: dict):
+    """Ricostruisce la chiave RSA di un vettore di test dai suoi p, q, e, d."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    p, q, n, e, d = (int(vector[k], 16) for k in ("p", "q", "n", "e", "d"))
+    public = rsa.RSAPublicNumbers(e, n)
+    return rsa.RSAPrivateNumbers(p, q, d, rsa.rsa_crt_dmp1(d, p), rsa.rsa_crt_dmq1(d, q),
+                                 rsa.rsa_crt_iqmp(p, q), public).private_key()
+
+
+def check_rfc_vectors() -> dict:
+    """
+    Rifà i calcoli di ogni vettore ufficiale e confronta ciascun valore.
+
+    Returns:
+        {nome del vettore: {nome del valore: coincide}}
+    """
+    with open(VECTORS_PATH, "r", encoding="utf-8") as f:
+        vectors = json.load(f)["vectors"]
+    outcome = {}
+    for name, v in vectors.items():
+        private = vector_private_key(v)
+        public = private.public_key()
+        n = public.public_numbers().n
+        k = len(v["n"]) // 2
+        prefix, msg = bytes.fromhex(v["msg_prefix"]), bytes.fromhex(v["msg"])
+        salt, inv = bytes.fromhex(v["salt"]), int(v["inv"], 16)
+        # Il vettore fornisce l'inverso di r: il fattore di accecamento è r = inv^-1.
+        blinded, computed_inv = blind_rsa._blind_with(public, prefix + msg, salt, pow(inv, -1, n))
+        blind_signature = blind_rsa.blind_sign(private, bytes.fromhex(v["blinded_msg"]))
+        signature = (int.from_bytes(blind_signature, "big") * inv % n).to_bytes(k, "big")
+        checks = {
+            "messaggio preparato": (prefix + msg).hex() == v["prepared_msg"],
+            "codifica EMSA-PSS": blind_rsa._emsa_pss_encode(prefix + msg, n.bit_length() - 1, salt).hex()
+                                 == v["encoded_msg"],
+            "messaggio accecato": blinded.hex() == v["blinded_msg"] and computed_inv == inv,
+            "firma cieca": blind_signature.hex() == v["blind_sig"],
+            "firma finale": signature.hex() == v["sig"],
+        }
+        # La variante usata dal sistema si verifica anche con le funzioni pubbliche.
+        if name == "RSABSSA-SHA384-PSS-Randomized":
+            checks["finalize e verify"] = (
+                blind_rsa.finalize(public, prefix, msg, blind_signature, inv).hex() == v["sig"]
+                and blind_rsa.verify(public, prefix, msg, bytes.fromhex(v["sig"])))
+        outcome[name] = checks
+    return outcome
 
 
 def main():
@@ -261,7 +315,31 @@ l'Observer scheda per scheda.
                                          "stuffed_invalid_indices": bad_st, "stuffed_duplicate_indices": dup_st,
                                          "passed": phase4}
 
-    passed = phase1 and phase2 and phase3 and phase4
+    # ---------------------------------------------------------------------- #
+    # 5. Conformità ai vettori ufficiali                                      #
+    # ---------------------------------------------------------------------- #
+    print("\n" + "-" * 80)
+    print("FASE 5 - Conformità ai vettori di test ufficiali della RFC 9474")
+    print("-" * 80)
+    print("""Finora si è controllato che l'implementazione sia coerente con se stessa e con la
+verifica RSA-PSS della libreria. La RFC 9474 pubblica in Appendice A dei valori
+di riferimento: chiave, messaggio, salt e fattore di accecamento, con il
+risultato atteso di ogni passo. Qui si rifanno i calcoli con quegli ingressi e
+si confronta ogni valore byte per byte (chiavi RSA-4096).
+""")
+    rfc = check_rfc_vectors()
+    for name, checks in rfc.items():
+        used = "  <- variante usata da UniSafe" if name == "RSABSSA-SHA384-PSS-Randomized" else ""
+        print(f"  {name}{used}")
+        for label, ok in checks.items():
+            print(f"      {label:<22} {'coincide' if ok else 'DIVERSO'}")
+    phase5 = len(rfc) == 4 and all(all(checks.values()) for checks in rfc.values())
+    print("\n  Le altre tre varianti (salt vuoto o senza prefisso) non sono usate dal sistema,")
+    print("  ma percorrono le stesse funzioni di codifica, accecamento e firma.")
+    print(f"  {'[PASS]' if phase5 else '[FAIL]'} Fase 5: l'implementazione riproduce i valori della RFC.")
+    results["phase5_rfc9474_vectors"] = {"vectors": rfc, "passed": phase5}
+
+    passed = phase1 and phase2 and phase3 and phase4 and phase5
     print("\n" + "=" * 80)
     print("RIEPILOGO")
     print("=" * 80)
@@ -269,6 +347,7 @@ l'Observer scheda per scheda.
     print(f"  Fase 2 - il SA non può collegare token e identità:             {'PASS' if phase2 else 'FAIL'}")
     print(f"  Fase 3 - la chiave dei blocchi non può firmare token:          {'PASS' if phase3 else 'FAIL'}")
     print(f"  Fase 4 - l'AE da sola non può riempire le urne:                {'PASS' if phase4 else 'FAIL'}")
+    print(f"  Fase 5 - valori identici ai vettori ufficiali della RFC 9474:  {'PASS' if phase5 else 'FAIL'}")
     print("=" * 80)
     print("  Limite: un SA disonesto può ancora firmare token in più (e un SA che")
     print("  collude con l'AE riempirebbe le urne); la riconciliazione pubblica del")

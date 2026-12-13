@@ -84,20 +84,31 @@ def blind(public_key: RSAPublicKey, message: bytes) -> Tuple[bytes, bytes, int]:
         firmatario e l'inverso del fattore di accecamento (segreto del
         richiedente, necessario per finalizzare la firma).
     """
-    numbers = public_key.public_numbers()
-    n, e = numbers.n, numbers.e
+    n = public_key.public_numbers().n
     prefix = secrets.token_bytes(PREFIX_LEN)
-    encoded = _emsa_pss_encode(prefix + message, n.bit_length() - 1, secrets.token_bytes(SALT_LEN))
-    m = int.from_bytes(encoded, "big")
-    if gcd(m, n) != 1:
-        raise ValueError("messaggio codificato non invertibile modulo n")
     while True:
         r = secrets.randbelow(n - 2) + 2
         if gcd(r, n) == 1:
             break
-    inv = pow(r, -1, n)
+    blinded, inv = _blind_with(public_key, prefix + message, secrets.token_bytes(SALT_LEN), r)
+    return prefix, blinded, inv
+
+
+def _blind_with(public_key: RSAPublicKey, input_msg: bytes, salt: bytes, r: int) -> Tuple[bytes, int]:
+    """
+    Parte deterministica di Blind, con salt e fattore di accecamento dati.
+
+    Usata da blind() con valori casuali e dal test di conformità con i valori
+    fissi dei vettori della RFC 9474. Non va chiamata con valori riutilizzati o
+    prevedibili: l'accecamento perderebbe la sua segretezza.
+    """
+    numbers = public_key.public_numbers()
+    n, e = numbers.n, numbers.e
+    m = int.from_bytes(_emsa_pss_encode(input_msg, n.bit_length() - 1, salt), "big")
+    if gcd(m, n) != 1:
+        raise ValueError("messaggio codificato non invertibile modulo n")
     blinded = (m * pow(r, e, n)) % n
-    return prefix, blinded.to_bytes(_modulus_length(public_key), "big"), inv
+    return blinded.to_bytes(_modulus_length(public_key), "big"), pow(r, -1, n)
 
 
 def blind_sign(private_key: RSAPrivateKey, blinded_msg: bytes) -> bytes:

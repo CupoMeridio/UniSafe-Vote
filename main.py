@@ -1004,7 +1004,9 @@ alla scheda. Il test (offline) verifica che:
   3. la chiave dei token sia separata da quella dei blocchi, perché chi
      ottiene una firma cieca può farsi firmare qualunque messaggio;
   4. l'AE da sola non possa riempire le urne: schede con token inventato,
-     con la chiave sbagliata o con un nonce già usato sono scoperte.
+     con la chiave sbagliata o con un nonce già usato sono scoperte;
+  5. l'implementazione riproduca byte per byte i vettori di test ufficiali
+     della RFC 9474 (Appendice A).
 
 Non richiede server avviati.
             """,

@@ -194,7 +194,7 @@ Test offline (nessun server reale richiesto):
 4. Escrow a soglia della chiave privata AE (Shamir 2-su-3).
 5. Proof of Work con challenge del server e difficoltà per IP.
 6. PKI lato client: impostori dell'AE (self-signed, altra CA, CA compromessa), pinning SPKI e revoca dopo il furto della chiave.
-20. Firme cieche (RFC 9474): correttezza, cecità, separazione delle chiavi e riempimento delle urne da parte dell'AE (offline).
+20. Firme cieche (RFC 9474): correttezza, cecità, separazione delle chiavi, riempimento delle urne da parte dell'AE e conformità ai vettori di test ufficiali (offline).
 
 Test con server avviati automaticamente:
 
